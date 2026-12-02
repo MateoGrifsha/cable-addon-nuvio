@@ -4,7 +4,7 @@
 export default {
   addon: {
     id: 'community.cabletv',
-    version: '1.0.0',
+    version: '1.1.0',
     name: 'Cable TV',
     description: 'Daily movie channels, only titles with Albanian subtitles.',
   },
@@ -26,18 +26,18 @@ export default {
 
   // "Previously Shown" row: movies from past lineups, newest first,
   // filterable by channel. Set archiveDays to 0 to turn it off.
-  archive: { name: 'Previously Shown', archiveDays: 30 },
+  archive: { name: 'Cable · Previously Shown', archiveDays: 30 },
 
   channels: [
     {
       id: 'favorites',
-      name: 'Favorites',
+      name: 'Cable · Favorites',
       // Uses TRAKT_USERNAME and TRAKT_LIST from the environment.
       source: { type: 'trakt' },
     },
     {
       id: 'action',
-      name: 'Action',
+      name: 'Cable · Action',
       source: {
         type: 'tmdb',
         pages: 30, // how deep into the popularity ranking to pick from
@@ -46,7 +46,7 @@ export default {
     },
     {
       id: 'comedy',
-      name: 'Comedy',
+      name: 'Cable · Comedy',
       source: {
         type: 'tmdb',
         pages: 30,
@@ -55,7 +55,7 @@ export default {
     },
     {
       id: 'thriller',
-      name: 'Thriller',
+      name: 'Cable · Thriller',
       source: {
         type: 'tmdb',
         pages: 30,
@@ -64,7 +64,7 @@ export default {
     },
     {
       id: 'hits',
-      name: 'Hits',
+      name: 'Cable · Hits',
       source: {
         type: 'tmdb',
         pages: 20,
