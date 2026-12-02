@@ -5,7 +5,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
-import { cachedCandidates, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
+import { cachedCandidates, cinemetaCandidates, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
 import { daysBetween, loadDotEnv, seededRandom, shuffle, todayIn } from './util.js';
 
 loadDotEnv();
@@ -20,6 +20,9 @@ const cache = existsSync(CACHE_FILE)
 cache.movies ??= {};
 cache.subtitles ??= {};
 cache.history ??= {};
+
+// Without a TMDB key, movie lists and details come from Cinemeta instead.
+const useTmdb = Boolean(process.env.TMDB_API_KEY);
 
 const today = todayIn(config.timezone);
 const { language, subtitleLanguages: languages, moviesPerChannel } = config;
@@ -44,8 +47,12 @@ async function buildChannel(channel) {
   let usedFallback = false;
   async function nextCandidates() {
     try {
-      if (!isTrakt) return await tmdbCandidates(channel.source, { language, rand, used: usedPages });
-      const ids = await traktCandidates();
+      if (!isTrakt) {
+        return useTmdb
+          ? await tmdbCandidates(channel.source, { language, rand, used: usedPages })
+          : await cinemetaCandidates(channel.source, { rand, used: usedPages, cache });
+      }
+      const ids = await traktCandidates({ imdb: !useTmdb });
       if (ids) cache.traktList = ids;
       return ids;
     } catch (err) {
@@ -79,7 +86,7 @@ async function buildChannel(channel) {
             if (!movie) return null;
             return (await hasSubtitles(movie.id, { languages, cache })) ? { tmdbId, movie } : null;
           } catch (err) {
-            console.warn(`  could not check TMDB ${tmdbId}: ${err.message}`);
+            console.warn(`  could not check movie ${tmdbId}: ${err.message}`);
             return null;
           }
         }),
@@ -114,7 +121,7 @@ async function buildChannel(channel) {
   return picked.map((p) => p.movie);
 }
 
-console.log(`Building lineups for ${today}`);
+console.log(`Building lineups for ${today}${useTmdb ? '' : ' (no TMDB_API_KEY: using Cinemeta)'}`);
 const lineups = [];
 for (const channel of config.channels) {
   const metas = await buildChannel(channel);

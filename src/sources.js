@@ -53,10 +53,10 @@ export function cachedCandidates(source, cache) {
     .filter(([, hit]) => {
       if (!hit.movie) return false;
       if (!wanted.length) return true;
-      const genres = hit.movie.genres ?? [];
+      const genres = (hit.movie.genres ?? []).map((g) => (g === 'Sci-Fi' ? 'Science Fiction' : g));
       return any ? wanted.some((g) => genres.includes(g)) : wanted.every((g) => genres.includes(g));
     })
-    .map(([id]) => Number(id));
+    .map(([id]) => (/^\d+$/.test(id) ? Number(id) : id));
 }
 
 // Candidate TMDB ids for a discover-based channel: `count` random pages from
@@ -81,6 +81,7 @@ export async function tmdbCandidates(source, { language, rand, used, count = 8 }
 export async function getMovie(tmdbId, { language, cache }) {
   const hit = cache.movies[tmdbId];
   if (hit && Date.now() - hit.fetched < 30 * DAY) return hit.movie;
+  if (String(tmdbId).startsWith('tt')) return cinemetaMovie(tmdbId, { cache });
 
   let m;
   try {
@@ -106,11 +107,81 @@ export async function getMovie(tmdbId, { language, cache }) {
   return movie || null;
 }
 
+// ---------- Cinemeta (used instead of TMDB when TMDB_API_KEY isn't set) ----------
+
+// Stremio's public metadata addon: no key needed, movies are keyed by IMDb
+// id, and catalog pages already carry full details.
+const CINEMETA = 'https://v3-cinemeta.strem.io';
+const CINEMETA_PAGE = 50;
+
+function fromCinemeta(m) {
+  const id = m.imdb_id || m.id;
+  if (!id?.startsWith('tt')) return null;
+  return {
+    id,
+    type: 'movie',
+    name: m.name,
+    poster: m.poster || undefined,
+    background: m.background || undefined,
+    description: m.description || undefined,
+    releaseInfo: m.releaseInfo || m.year || undefined,
+    imdbRating: m.imdbRating || undefined,
+    genres: m.genres ?? m.genre,
+    runtime: m.runtime || undefined,
+  };
+}
+
+// Candidate IMDb ids for a discover-style channel, from Cinemeta's popular
+// catalog filtered to the channel's first genre. `source.pages` keeps its
+// meaning: how deep (in TMDB pages of 20) into the ranking to pick from.
+export async function cinemetaCandidates(source, { rand, used, cache, count = 4 }) {
+  const genreId = String(source.params?.with_genres ?? '').split(/[,|]/)[0];
+  const genre = { 878: 'Sci-Fi' }[genreId] ?? GENRES[genreId];
+  const total = Math.ceil((source.pages * 20) / CINEMETA_PAGE);
+  const pages = [];
+  const remaining = Array.from({ length: total }, (_, i) => i).filter((p) => !used.has(p));
+  while (pages.length < count && remaining.length) {
+    pages.push(...remaining.splice(Math.floor(rand() * remaining.length), 1));
+  }
+  pages.forEach((p) => used.add(p));
+
+  const results = await Promise.all(
+    pages.map((page) => {
+      const extra = [genre && `genre=${encodeURIComponent(genre)}`, page && `skip=${page * CINEMETA_PAGE}`]
+        .filter(Boolean)
+        .join('&');
+      return fetchJson(`${CINEMETA}/catalog/movie/top${extra ? `/${extra}` : ''}.json`).then((r) => r.data.metas ?? []);
+    }),
+  );
+  const ids = [];
+  for (const m of results.flat()) {
+    const movie = fromCinemeta(m);
+    if (!movie) continue;
+    cache.movies[movie.id] = { fetched: Date.now(), movie };
+    ids.push(movie.id);
+  }
+  return [...new Set(ids)];
+}
+
+async function cinemetaMovie(imdbId, { cache }) {
+  const hit = cache.movies[imdbId];
+  let meta;
+  try {
+    ({ meta } = (await fetchJson(`${CINEMETA}/meta/movie/${imdbId}.json`)).data);
+  } catch (err) {
+    if (hit) return hit.movie;
+    throw err;
+  }
+  const movie = meta ? fromCinemeta(meta) : null;
+  cache.movies[imdbId] = { fetched: Date.now(), movie };
+  return movie;
+}
+
 // ---------- Trakt ----------
 
 // TMDB ids from a public Trakt list. TRAKT_LIST can be "favorites",
 // "watchlist", or the slug of a custom list (from its URL).
-export async function traktCandidates() {
+export async function traktCandidates({ imdb = false } = {}) {
   const clientId = process.env.TRAKT_CLIENT_ID;
   const user = process.env.TRAKT_USERNAME;
   const list = process.env.TRAKT_LIST || 'favorites';
@@ -125,7 +196,10 @@ export async function traktCandidates() {
   const ids = [];
   for (let page = 1; ; page++) {
     const { data, headers: h } = await fetchJson(`https://api.trakt.tv${path}?page=${page}&limit=100`, { headers });
-    for (const item of data) if (item.movie?.ids?.tmdb) ids.push(item.movie.ids.tmdb);
+    for (const item of data) {
+      const id = imdb ? item.movie?.ids?.imdb : item.movie?.ids?.tmdb;
+      if (id) ids.push(id);
+    }
     const pageCount = Number(h.get('x-pagination-page-count') || 1);
     if (page >= pageCount) break;
   }

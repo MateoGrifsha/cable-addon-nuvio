@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 
+const USER_AGENT = 'nuvio-cable-tv/1.0';
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // GET a JSON URL, retrying on rate limits, server errors and network failures.
@@ -7,7 +9,8 @@ export async function fetchJson(url, { headers = {}, retries = 3 } = {}) {
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
-      res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
+      // Trakt's Cloudflare answers 403 to Node's default User-Agent.
+      res = await fetch(url, { headers: { 'user-agent': USER_AGENT, ...headers }, signal: AbortSignal.timeout(20_000) });
     } catch (err) {
       if (attempt >= retries) throw err;
       await sleep(1000 * 2 ** attempt);
