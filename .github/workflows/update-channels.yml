@@ -1,0 +1,51 @@
+name: Update channels
+
+on:
+  schedule:
+    - cron: '15 23 * * *' # just after midnight in Albania (00:15 winter, 01:15 summer)
+  workflow_dispatch: # "Run workflow" button in the Actions tab
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Keeps the subtitle checks and recent lineups between runs.
+      - uses: actions/cache@v4
+        with:
+          path: cache
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - run: node src/build.js
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_USERNAME: ${{ vars.TRAKT_USERNAME }}
+          TRAKT_LIST: ${{ vars.TRAKT_LIST }}
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@v4

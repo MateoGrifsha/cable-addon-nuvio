@@ -1,0 +1,76 @@
+// Edit this file to change the channels. Secrets (API keys, Trakt username)
+// come from environment variables — see .env.example.
+
+export default {
+  addon: {
+    id: 'community.cabletv',
+    version: '1.0.0',
+    name: 'Cable TV',
+    description: 'Daily movie channels, only titles with Albanian subtitles.',
+  },
+
+  // Lineups change once a day, at midnight in this timezone.
+  timezone: 'Europe/Tirane',
+
+  // Language for titles and descriptions from TMDB.
+  language: 'en-US',
+
+  // A movie is only listed if OpenSubtitles has subtitles in one of these
+  // languages (ISO 639-2 codes; Albanian is "alb" / "sqi").
+  subtitleLanguages: ['alb', 'sqi'],
+
+  moviesPerChannel: 20,
+
+  // Try not to repeat a movie on the same channel within this many days.
+  avoidRepeatsDays: 7,
+
+  // "Previously Shown" row: movies from past lineups, newest first,
+  // filterable by channel. Set archiveDays to 0 to turn it off.
+  archive: { name: 'Previously Shown', archiveDays: 30 },
+
+  channels: [
+    {
+      id: 'favorites',
+      name: 'Favorites',
+      // Uses TRAKT_USERNAME and TRAKT_LIST from the environment.
+      source: { type: 'trakt' },
+    },
+    {
+      id: 'action',
+      name: 'Action',
+      source: {
+        type: 'tmdb',
+        pages: 30, // how deep into the popularity ranking to pick from
+        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 300 },
+      },
+    },
+    {
+      id: 'comedy',
+      name: 'Comedy',
+      source: {
+        type: 'tmdb',
+        pages: 30,
+        params: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': 300 },
+      },
+    },
+    {
+      id: 'thriller',
+      name: 'Thriller',
+      source: {
+        type: 'tmdb',
+        pages: 30,
+        params: { with_genres: '53', sort_by: 'popularity.desc', 'vote_count.gte': 300 },
+      },
+    },
+    {
+      id: 'hits',
+      name: 'Hits',
+      source: {
+        type: 'tmdb',
+        pages: 20,
+        // The most-voted movies on TMDB: the big, well-known titles.
+        params: { sort_by: 'vote_count.desc' },
+      },
+    },
+  ],
+};

@@ -1,0 +1,81 @@
+# Cable TV for Nuvio
+
+A Stremio-compatible addon that adds TV-style movie channels to Nuvio's home screen:
+**Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller** and **Hits**.
+
+- Every channel gets a new random lineup each day (just after midnight, Albania time).
+- Only movies with **Albanian subtitles** on OpenSubtitles are included.
+- Movies shown on a channel aren't repeated there for 7 days (if there are enough others).
+- A **Previously Shown** row lists everything from the last 30 days' lineups, newest first.
+  Each movie says where and when it was on (e.g. "Shown on Action · 2 Dec"), and you can
+  filter the row by channel in Nuvio's Discover/See All view. It starts filling the day after
+  the first build.
+- Playback uses your existing Nuvio plugins/addons. This addon only provides the lineups.
+
+It runs for free on GitHub: a scheduled GitHub Action builds the lineups daily and publishes
+them to GitHub Pages as static files, so there's no server to keep running.
+
+## What you need
+
+1. **TMDB API key**: free at <https://www.themoviedb.org/settings/api>.
+2. **Trakt Client ID**: create an app at <https://trakt.tv/oauth/applications/new>
+   (any name; use `urn:ietf:wg:oauth:2.0:oob` as the redirect URI). Your Trakt profile must be **public**.
+3. Movies you favorite on Trakt (or put on your watchlist or a custom list) go to the Favorites channel.
+
+## Deploy on GitHub
+
+1. Create a new **public** GitHub repository and push this folder to it.
+2. In the repo, go to **Settings → Secrets and variables → Actions**:
+   - **Secrets** tab: add `TMDB_API_KEY` and `TRAKT_CLIENT_ID`.
+   - **Variables** tab: add `TRAKT_USERNAME`. Optionally add `TRAKT_LIST`:
+     `favorites` (default), `watchlist`, or the slug of a custom list (the last part of its URL).
+3. **Settings → Pages → Source**: choose **GitHub Actions**.
+4. **Actions** tab → **Update channels** → **Run workflow**.
+5. When it finishes, add this URL in Nuvio (Settings → Addons):
+
+   ```
+   https://<your-github-username>.github.io/<repo-name>/manifest.json
+   ```
+
+6. In Nuvio, install the **OpenSubtitles** addon too and set Albanian as a subtitle language.
+   That's what actually shows the subtitles while you watch.
+
+> GitHub pauses scheduled workflows in repos with no activity for 60 days. If the lineups stop
+> changing, GitHub will email you. Re-enable the workflow in the Actions tab.
+>
+> Past lineups are kept in the GitHub Actions cache. If the workflow doesn't run for over a week,
+> GitHub may delete that cache, and the Previously Shown row starts over.
+
+## Try it locally first (optional)
+
+Requires Node 20+.
+
+```sh
+cp .env.example .env   # fill in your keys
+npm run build          # builds the lineups into public/
+npm run serve          # prints a URL to add in Nuvio (same Wi-Fi)
+```
+
+## Changing channels
+
+Edit `config.js`. Each TMDB channel uses [discover filters](https://developer.themoviedb.org/reference/discover-movie),
+for example a horror channel:
+
+```js
+{ id: 'horror', name: 'Horror', source: { type: 'tmdb', pages: 30,
+  params: { with_genres: '27', sort_by: 'popularity.desc', 'vote_count.gte': 300 } } },
+```
+
+Genre ids: Action 28, Adventure 12, Animation 16, Comedy 35, Crime 80, Drama 18, Family 10751,
+Fantasy 14, Horror 27, Romance 10749, Sci-Fi 878, Thriller 53, War 10752.
+
+Albanian subtitles are rare (about 1 in 6 popular movies has them), so very narrow channels may
+end up with fewer than 20 movies.
+
+## Files
+
+- `config.js`: channels and settings
+- `src/build.js`: builds `public/manifest.json` and one catalog file per channel
+- `src/sources.js`: TMDB, Trakt and OpenSubtitles lookups
+- `src/serve.js`: local test server
+- `.github/workflows/update-channels.yml`: daily build and deploy
