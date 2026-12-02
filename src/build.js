@@ -5,7 +5,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
-import { getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
+import { cachedCandidates, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
 import { daysBetween, loadDotEnv, seededRandom, shuffle, todayIn } from './util.js';
 
 loadDotEnv();
@@ -36,13 +36,28 @@ async function buildChannel(channel) {
   const isTrakt = channel.source.type === 'trakt';
   const usedPages = new Set();
 
+  const history = cache.history[channel.id] ?? {};
+
+  // If TMDB or Trakt is down, fall back (once) to cached movies: the last
+  // known Trakt list, or cached movies of the channel's genres, plus
+  // everything this channel showed in the past.
+  let usedFallback = false;
   async function nextCandidates() {
-    if (isTrakt) return traktCandidates();
-    return tmdbCandidates(channel.source, { language, rand, used: usedPages });
+    try {
+      if (!isTrakt) return await tmdbCandidates(channel.source, { language, rand, used: usedPages });
+      const ids = await traktCandidates();
+      if (ids) cache.traktList = ids;
+      return ids;
+    } catch (err) {
+      if (usedFallback) return [];
+      usedFallback = true;
+      console.warn(`  ${channel.name}: could not get new candidates (${err.message}), using cached movies`);
+      const pool = isTrakt ? (cache.traktList ?? []) : cachedCandidates(channel.source, cache);
+      return [...new Set([...pool, ...Object.values(history).flat()])];
+    }
   }
 
   // Movies shown on this channel recently are only used if nothing else fits.
-  const history = cache.history[channel.id] ?? {};
   const recent = new Set(
     Object.entries(history)
       .filter(([date]) => date !== today && daysBetween(date, today) <= config.avoidRepeatsDays)
@@ -99,14 +114,25 @@ async function buildChannel(channel) {
   return picked.map((p) => p.movie);
 }
 
+console.log(`Building lineups for ${today}`);
+const lineups = [];
+for (const channel of config.channels) {
+  const metas = await buildChannel(channel);
+  if (metas) lineups.push({ channel, metas });
+}
+
+// Nothing at all (e.g. TMDB down and no cache yet)? Fail without touching
+// public/, so the previous deployment stays up.
+if (!lineups.some((l) => l.metas.length)) {
+  console.error('Every channel came out empty; keeping the previous build.');
+  process.exit(1);
+}
+
 const catalogs = [];
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(`${OUT}/catalog/movie`, { recursive: true });
 
-console.log(`Building lineups for ${today}`);
-for (const channel of config.channels) {
-  const metas = await buildChannel(channel);
-  if (!metas) continue;
+for (const { channel, metas } of lineups) {
   const id = `cabletv-${channel.id}`;
   catalogs.push({ type: 'movie', id, name: channel.name });
   writeFileSync(`${OUT}/catalog/movie/${id}.json`, JSON.stringify({ metas }));

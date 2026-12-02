@@ -20,7 +20,9 @@ export async function fetchJson(url, { headers = {}, retries = 3 } = {}) {
       continue;
     }
     const body = await res.text().catch(() => '');
-    throw new Error(`${res.status} ${res.statusText} for ${redact(url)} ${body.slice(0, 200)}`);
+    const err = new Error(`${res.status} ${res.statusText} for ${redact(url)} ${body.slice(0, 200)}`);
+    err.status = res.status;
+    throw err;
   }
 }
 

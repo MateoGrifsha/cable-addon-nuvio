@@ -5,7 +5,16 @@ const IMG = 'https://image.tmdb.org/t/p';
 
 // ---------- TMDB ----------
 
-function tmdbRequest(path, params = {}) {
+// Set once TMDB looks down (network error, timeout, 5xx, rate limit after
+// retries). From then on requests fail immediately and callers use cached
+// data, instead of every request waiting through its own retries.
+let tmdbDown = null;
+
+// Whether an error means the service is unavailable, rather than a bad request.
+const isOutage = (err) => !err.status || err.status === 429 || err.status >= 500;
+
+async function tmdbRequest(path, params = {}) {
+  if (tmdbDown) throw new Error(`TMDB unavailable (${tmdbDown})`);
   const key = process.env.TMDB_API_KEY;
   if (!key) throw new Error('TMDB_API_KEY is not set');
   const url = new URL(`https://api.themoviedb.org/3${path}`);
@@ -14,7 +23,40 @@ function tmdbRequest(path, params = {}) {
   const headers = { accept: 'application/json' };
   if (key.startsWith('eyJ')) headers.authorization = `Bearer ${key}`;
   else url.searchParams.set('api_key', key);
-  return fetchJson(url.toString(), { headers }).then((r) => r.data);
+  try {
+    return (await fetchJson(url.toString(), { headers })).data;
+  } catch (err) {
+    if (isOutage(err) && !tmdbDown) {
+      tmdbDown = err.message;
+      console.warn(`  TMDB looks down, using cached data for the rest of this build: ${err.message}`);
+    }
+    throw err;
+  }
+}
+
+// TMDB movie genre ids -> names (names match the cached movies' `genres`).
+const GENRES = {
+  28: 'Action', 12: 'Adventure', 16: 'Animation', 35: 'Comedy', 80: 'Crime', 99: 'Documentary',
+  18: 'Drama', 10751: 'Family', 14: 'Fantasy', 36: 'History', 27: 'Horror', 10402: 'Music',
+  9648: 'Mystery', 10749: 'Romance', 878: 'Science Fiction', 10770: 'TV Movie', 53: 'Thriller',
+  10752: 'War', 37: 'Western',
+};
+
+// Fallback candidates for a discover-based channel when TMDB is down: cached
+// movies matching the channel's `with_genres` ("28,12" = all of, "28|12" =
+// any of). Only works for English genre names (config.language 'en-*').
+export function cachedCandidates(source, cache) {
+  const spec = String(source.params?.with_genres ?? '');
+  const any = spec.includes('|');
+  const wanted = spec.split(/[,|]/).filter(Boolean).map((id) => GENRES[id]).filter(Boolean);
+  return Object.entries(cache.movies)
+    .filter(([, hit]) => {
+      if (!hit.movie) return false;
+      if (!wanted.length) return true;
+      const genres = hit.movie.genres ?? [];
+      return any ? wanted.some((g) => genres.includes(g)) : wanted.every((g) => genres.includes(g));
+    })
+    .map(([id]) => Number(id));
 }
 
 // Candidate TMDB ids for a discover-based channel: `count` random pages from
@@ -40,7 +82,13 @@ export async function getMovie(tmdbId, { language, cache }) {
   const hit = cache.movies[tmdbId];
   if (hit && Date.now() - hit.fetched < 30 * DAY) return hit.movie;
 
-  const m = await tmdbRequest(`/movie/${tmdbId}`, { language, append_to_response: 'external_ids' });
+  let m;
+  try {
+    m = await tmdbRequest(`/movie/${tmdbId}`, { language, append_to_response: 'external_ids' });
+  } catch (err) {
+    if (hit) return hit.movie; // stale beats nothing
+    throw err;
+  }
   const imdbId = m.imdb_id || m.external_ids?.imdb_id || null;
   const movie = imdbId && {
     id: imdbId,
@@ -94,7 +142,13 @@ export async function hasSubtitles(imdbId, { languages, cache }) {
   const hit = cache.subtitles[key];
   if (hit && Date.now() - hit.checked < (hit.has ? 60 : 14) * DAY) return hit.has;
 
-  const { data } = await fetchJson(`https://opensubtitles-v3.strem.io/subtitles/movie/${imdbId}.json`);
+  let data;
+  try {
+    ({ data } = await fetchJson(`https://opensubtitles-v3.strem.io/subtitles/movie/${imdbId}.json`));
+  } catch (err) {
+    if (hit) return hit.has; // stale beats nothing
+    throw err;
+  }
   const has = (data.subtitles || []).some((s) => languages.includes(s.lang));
   cache.subtitles[key] = { checked: Date.now(), has };
   return has;
