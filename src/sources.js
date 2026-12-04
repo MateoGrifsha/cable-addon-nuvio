@@ -107,6 +107,49 @@ export async function getMovie(tmdbId, { language, cache }) {
   return movie || null;
 }
 
+// Title logo and extra backdrops for the TV guide, from TMDB, cached for 30
+// days. `key` is the movie's cache key (TMDB id, or IMDb id for movies that
+// came from Cinemeta). Returns { logo, backdrops } with full image URLs.
+export async function getImages(key, movie, { cache }) {
+  cache.images ??= {};
+  const hit = cache.images[key];
+  if (hit && Date.now() - hit.fetched < 30 * DAY) return hit;
+
+  let images;
+  try {
+    let tmdbId = /^\d+$/.test(String(key)) ? key : null;
+    if (!tmdbId && movie?.id) {
+      const found = await tmdbRequest(`/find/${movie.id}`, { external_source: 'imdb_id' });
+      tmdbId = found.movie_results?.[0]?.id ?? null;
+    }
+    images = tmdbId
+      ? pickImages(await tmdbRequest(`/movie/${tmdbId}/images`, { include_image_language: 'en,null' }), movie)
+      : { logo: null, backdrops: [] };
+  } catch (err) {
+    if (hit) return hit; // stale beats nothing
+    throw err;
+  }
+  cache.images[key] = { fetched: Date.now(), ...images };
+  return cache.images[key];
+}
+
+// A PNG title logo (English first, then language-neutral) and up to 5
+// backdrops (text-free first), leaving out the movie's main background.
+function pickImages(data, movie) {
+  const byVotes = (a, b) => (b.vote_average ?? 0) - (a.vote_average ?? 0);
+  const logos = (data.logos ?? []).filter((l) => l.file_path?.endsWith('.png'));
+  const logo =
+    [...logos.filter((l) => l.iso_639_1 === 'en').sort(byVotes), ...logos.filter((l) => !l.iso_639_1).sort(byVotes)][0];
+  const backdrops = [
+    ...(data.backdrops ?? []).filter((b) => !b.iso_639_1).sort(byVotes),
+    ...(data.backdrops ?? []).filter((b) => b.iso_639_1).sort(byVotes),
+  ]
+    .filter((b) => b.file_path && !movie?.background?.endsWith(b.file_path))
+    .slice(0, 5)
+    .map((b) => `${IMG}/w1280${b.file_path}`);
+  return { logo: logo ? `${IMG}/w500${logo.file_path}` : null, backdrops };
+}
+
 // ---------- Cinemeta (used instead of TMDB when TMDB_API_KEY isn't set) ----------
 
 // Stremio's public metadata addon: no key needed, movies are keyed by IMDb

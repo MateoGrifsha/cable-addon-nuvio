@@ -10,7 +10,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
-import { cachedCandidates, cinemetaCandidates, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
+import { cachedCandidates, cinemetaCandidates, getImages, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
 import { addDays, dateIn, daysBetween, loadDotEnv, midnightIn, seededRandom, shuffle, todayIn } from './util.js';
 
 loadDotEnv();
@@ -242,7 +242,25 @@ for (const { channel, schedule } of lineups) {
 const archive = buildArchive();
 if (archive) catalogs.push(archive);
 
+await loadGuideImages();
 writeGuide();
+
+// Title logos and extra backdrops for the guide's movies (TMDB only). The app
+// uses them while a channel loads; without them it still works.
+async function loadGuideImages() {
+  if (!useTmdb) return;
+  const keys = [...new Set(lineups.flatMap(({ schedule }) => schedule.filter((p) => p.end > guideFrom).map((p) => p.id)))];
+  let failed = 0;
+  for (let i = 0; i < keys.length; i += BATCH) {
+    await Promise.all(
+      keys.slice(i, i + BATCH).map((key) =>
+        getImages(key, cache.movies[key]?.movie, { cache }).catch(() => failed++),
+      ),
+    );
+  }
+  const withLogo = keys.filter((key) => cache.images?.[key]?.logo).length;
+  console.log(`- Guide images: ${keys.length} movies, ${withLogo} with a title logo${failed ? `, ${failed} failed` : ''}`);
+}
 
 // The TV guide the Nuvio Cable app reads: every channel's schedule from
 // `guideDays` ago to the end of tomorrow, with the movie details it shows.
@@ -250,6 +268,7 @@ function writeGuide() {
   const entry = (p) => {
     const m = cache.movies[p.id]?.movie;
     if (!m) return null;
+    const images = cache.images?.[p.id];
     return {
       id: m.id,
       name: m.name,
@@ -260,6 +279,9 @@ function writeGuide() {
       imdbRating: m.imdbRating,
       genres: m.genres,
       runtime: runtimeMinutes(m.runtime) || undefined,
+      // Optional: title logo (PNG, w500) and up to 5 more backdrops (w1280).
+      logo: images?.logo || undefined,
+      backdrops: images?.backdrops?.length ? images.backdrops : undefined,
       start: p.start,
       end: p.end,
     };
