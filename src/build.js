@@ -1,40 +1,80 @@
 // Builds the addon as static files in public/:
 //   public/manifest.json
-//   public/catalog/movie/cabletv-<channel>.json
-// Run once a day (GitHub Actions does this) to get new lineups.
+//   public/guide.json                            TV guide: every channel's schedule with start/end times
+//   public/catalog/movie/cabletv-<channel>.json  today's movies on a channel, in airing order
+// Run once a day (GitHub Actions does this) to extend the schedule.
+//
+// Each channel plays movies back to back, like TV. The schedule is kept in the
+// cache between builds and every build extends it to the end of tomorrow, so
+// times never change once they are in the guide.
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
 import { cachedCandidates, cinemetaCandidates, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
-import { daysBetween, loadDotEnv, seededRandom, shuffle, todayIn } from './util.js';
+import { addDays, dateIn, daysBetween, loadDotEnv, midnightIn, seededRandom, shuffle, todayIn } from './util.js';
 
 loadDotEnv();
 
 const OUT = 'public';
 const CACHE_FILE = 'cache/state.json';
 const BATCH = 5; // movies checked in parallel
+const MINUTE = 60_000;
 
 const cache = existsSync(CACHE_FILE)
   ? JSON.parse(readFileSync(CACHE_FILE, 'utf8'))
   : {};
 cache.movies ??= {};
 cache.subtitles ??= {};
-cache.history ??= {};
+cache.history ??= {}; // channel id -> date -> movie ids on that day (repeats and "Previously Shown")
+cache.schedule ??= {}; // channel id -> [{ id, start, end }], times in epoch ms
 
 // Without a TMDB key, movie lists and details come from Cinemeta instead.
 const useTmdb = Boolean(process.env.TMDB_API_KEY);
 
-const today = todayIn(config.timezone);
-const { language, subtitleLanguages: languages, moviesPerChannel } = config;
+const now = Date.now();
+const tz = config.timezone;
+const today = todayIn(tz);
+const { language, subtitleLanguages: languages } = config;
 
 // Most movies don't have Albanian subtitles, so genre channels fetch more
-// TMDB pages (up to this many rounds of 8 pages) until the lineup is full.
+// TMDB pages (up to this many rounds of 8 pages) until enough movies are found.
 const MAX_ROUNDS = 4;
+// Movies picked for one channel in one build, at most.
+const MAX_PICKS = 60;
 
 const KEEP_DAYS = Math.max(config.avoidRepeatsDays, config.archive?.archiveDays ?? 0);
 const PAGE_SIZE = 100; // archive catalog page size (Nuvio loads more with "skip")
 
-async function buildChannel(channel) {
+const todayStart = midnightIn(tz, today);
+const tomorrowStart = midnightIn(tz, addDays(today, 1));
+const horizon = midnightIn(tz, addDays(today, 2)); // the schedule reaches the end of tomorrow
+const guideFrom = midnightIn(tz, addDays(today, -(config.guideDays ?? 7)));
+
+// "125 min", "2h 5min" or 125 -> minutes (0 if unknown).
+function runtimeMinutes(runtime) {
+  if (typeof runtime === 'number') return runtime;
+  const text = String(runtime ?? '');
+  const h = text.match(/(\d+)\s*h/i);
+  const m = text.match(/(\d+)\s*m/i);
+  if (h || m) return (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0);
+  return Number.parseInt(text, 10) || 0;
+}
+
+// A movie's slot on the schedule: its runtime rounded up to `slotMinutes`.
+function slotMinutes(movie) {
+  const runtime = runtimeMinutes(movie?.runtime);
+  const minutes = runtime >= 40 ? runtime : (config.defaultRuntimeMinutes ?? 110);
+  const step = config.slotMinutes ?? 5;
+  return Math.ceil(minutes / step) * step;
+}
+
+const clock = (ms) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+const shortName = (name) => name.replace(/^Cable\s*·\s*/, '');
+
+// Picks movies for a channel until they fill `minutesNeeded` minutes.
+// Returns [{ tmdbId, movie }], or null if the channel can't be built.
+async function pickMovies(channel, minutesNeeded) {
   const rand = seededRandom(`${today}:${channel.id}`);
   const isTrakt = channel.source.type === 'trakt';
   const usedPages = new Set();
@@ -64,20 +104,23 @@ async function buildChannel(channel) {
     }
   }
 
-  // Movies shown on this channel recently are only used if nothing else fits.
+  // Movies on this channel recently, or already scheduled for today and
+  // tomorrow, are only used if nothing else fits.
   const recent = new Set(
     Object.entries(history)
-      .filter(([date]) => date !== today && daysBetween(date, today) <= config.avoidRepeatsDays)
+      .filter(([date]) => daysBetween(date, today) <= config.avoidRepeatsDays)
       .flatMap(([, ids]) => ids),
   );
 
   const picked = [];
+  let pickedMinutes = 0;
+  const full = () => pickedMinutes >= minutesNeeded || picked.length >= MAX_PICKS;
   const seen = new Set();
   const deferred = [];
   let checked = 0;
 
   async function check(ids) {
-    for (let i = 0; i < ids.length && picked.length < moviesPerChannel; i += BATCH) {
+    for (let i = 0; i < ids.length && !full(); i += BATCH) {
       const batch = ids.slice(i, i + BATCH);
       const results = await Promise.all(
         batch.map(async (tmdbId) => {
@@ -92,11 +135,15 @@ async function buildChannel(channel) {
         }),
       );
       checked += batch.length;
-      for (const r of results) if (r && picked.length < moviesPerChannel) picked.push(r);
+      for (const r of results) {
+        if (!r || full()) continue;
+        picked.push(r);
+        pickedMinutes += slotMinutes(r.movie);
+      }
     }
   }
 
-  for (let round = 0; round < (isTrakt ? 1 : MAX_ROUNDS) && picked.length < moviesPerChannel; round++) {
+  for (let round = 0; round < (isTrakt ? 1 : MAX_ROUNDS) && !full(); round++) {
     const candidates = await nextCandidates();
     if (!candidates) {
       console.warn(`- ${channel.name}: skipped (TRAKT_CLIENT_ID / TRAKT_USERNAME not set)`);
@@ -111,26 +158,63 @@ async function buildChannel(channel) {
   // Still short? Fall back to recently shown movies.
   await check(deferred);
 
-  // Remember today's lineup, drop entries too old to matter.
+  console.log(`  ${channel.name}: picked ${picked.length} movies (checked ${checked} of ${seen.size} candidates)`);
+  return picked;
+}
+
+// Extends a channel's schedule to the end of tomorrow. Returns the schedule,
+// or null if the channel can't be built.
+async function scheduleChannel(channel) {
+  const history = cache.history[channel.id] ?? {};
+  if (!cache.schedule[channel.id]) {
+    // First build with a schedule: the old daily lineup for today was never
+    // on air as listed, so it shouldn't count as shown.
+    for (const date of Object.keys(history)) if (daysBetween(date, today) <= 0) delete history[date];
+  }
+  const schedule = (cache.schedule[channel.id] ?? []).filter((p) => p.end > guideFrom);
+
+  // Continue where the schedule ends. After a long break without builds,
+  // start again at today's midnight.
+  let cursor = Math.max(schedule.at(-1)?.end ?? todayStart, todayStart);
+  const minutesNeeded = Math.ceil((horizon - cursor) / MINUTE);
+  let added = 0;
+  if (minutesNeeded > 0) {
+    const picked = await pickMovies(channel, minutesNeeded);
+    if (!picked) return null;
+    // Too few movies for the time to fill (e.g. a short Trakt list)? They repeat.
+    for (let i = 0; picked.length && cursor < horizon; i++) {
+      const { tmdbId, movie } = picked[i % picked.length];
+      const end = cursor + slotMinutes(movie) * MINUTE;
+      schedule.push({ id: tmdbId, start: cursor, end });
+      const day = (history[dateIn(tz, cursor)] ??= []);
+      if (!day.includes(tmdbId)) day.push(tmdbId);
+      cursor = end;
+      added++;
+    }
+  }
+
+  // Drop history too old to matter (future dates stay).
   cache.history[channel.id] = Object.fromEntries(
     Object.entries(history).filter(([date]) => daysBetween(date, today) <= KEEP_DAYS),
   );
-  cache.history[channel.id][today] = picked.map((p) => p.tmdbId);
+  cache.schedule[channel.id] = schedule;
 
-  console.log(`- ${channel.name}: ${picked.length} movies (checked ${checked} of ${seen.size} candidates)`);
-  return picked.map((p) => p.movie);
+  const onToday = schedule.filter((p) => p.start < tomorrowStart && p.end > todayStart).length;
+  const until = schedule.length ? `${dateIn(tz, schedule.at(-1).end)} ${clock(schedule.at(-1).end)}` : 'nothing';
+  console.log(`- ${channel.name}: ${added} new on the schedule, ${onToday} today, planned until ${until}`);
+  return schedule;
 }
 
-console.log(`Building lineups for ${today}${useTmdb ? '' : ' (no TMDB_API_KEY: using Cinemeta)'}`);
+console.log(`Building schedules for ${today}${useTmdb ? '' : ' (no TMDB_API_KEY: using Cinemeta)'}`);
 const lineups = [];
 for (const channel of config.channels) {
-  const metas = await buildChannel(channel);
-  if (metas) lineups.push({ channel, metas });
+  const schedule = await scheduleChannel(channel);
+  if (schedule) lineups.push({ channel, schedule });
 }
 
-// Nothing at all (e.g. TMDB down and no cache yet)? Fail without touching
-// public/, so the previous deployment stays up.
-if (!lineups.some((l) => l.metas.length)) {
+// Nothing on air from now on (e.g. TMDB down and no cache yet)? Fail without
+// touching public/, so the previous deployment stays up.
+if (!lineups.some((l) => l.schedule.some((p) => p.end > now))) {
   console.error('Every channel came out empty; keeping the previous build.');
   process.exit(1);
 }
@@ -139,8 +223,18 @@ const catalogs = [];
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(`${OUT}/catalog/movie`, { recursive: true });
 
-for (const { channel, metas } of lineups) {
+// Today's movies on each channel, in airing order, for Nuvio's home rows.
+for (const { channel, schedule } of lineups) {
   const id = `cabletv-${channel.id}`;
+  const metas = schedule
+    .filter((p) => p.start < tomorrowStart && p.end > todayStart)
+    .map((p) => {
+      const movie = cache.movies[p.id]?.movie;
+      if (!movie) return null;
+      const slot = `${shortName(channel.name)} · ${clock(p.start)}–${clock(p.end)}`;
+      return { ...movie, description: [slot, movie.description].filter(Boolean).join('\n\n') };
+    })
+    .filter(Boolean);
   catalogs.push({ type: 'movie', id, name: channel.name });
   writeFileSync(`${OUT}/catalog/movie/${id}.json`, JSON.stringify({ metas }));
 }
@@ -148,7 +242,44 @@ for (const { channel, metas } of lineups) {
 const archive = buildArchive();
 if (archive) catalogs.push(archive);
 
-// Movies from past days' lineups (not today's), newest first, each listed
+writeGuide();
+
+// The TV guide the Nuvio Cable app reads: every channel's schedule from
+// `guideDays` ago to the end of tomorrow, with the movie details it shows.
+function writeGuide() {
+  const entry = (p) => {
+    const m = cache.movies[p.id]?.movie;
+    if (!m) return null;
+    return {
+      id: m.id,
+      name: m.name,
+      poster: m.poster,
+      background: m.background,
+      description: m.description,
+      releaseInfo: m.releaseInfo,
+      imdbRating: m.imdbRating,
+      genres: m.genres,
+      runtime: runtimeMinutes(m.runtime) || undefined,
+      start: p.start,
+      end: p.end,
+    };
+  };
+  const guide = {
+    version: 1,
+    generated: now,
+    timezone: tz,
+    channels: lineups.map(({ channel, schedule }) => ({
+      id: channel.id,
+      name: shortName(channel.name),
+      programs: schedule.filter((p) => p.end > guideFrom).map(entry).filter(Boolean),
+    })),
+  };
+  writeFileSync(`${OUT}/guide.json`, JSON.stringify(guide));
+  const programs = guide.channels.reduce((n, c) => n + c.programs.length, 0);
+  console.log(`- TV guide: ${guide.channels.length} channels, ${programs} programs`);
+}
+
+// Movies from past days (not today's), newest first, each listed
 // once. Written as static files for every channel filter and page:
 //   cabletv-archive.json, cabletv-archive/skip=100.json,
 //   cabletv-archive/genre=Action.json, cabletv-archive/genre=Action&skip=100.json
@@ -222,9 +353,10 @@ writeFileSync(`${OUT}/manifest.json`, JSON.stringify(manifest, null, 2));
 writeFileSync(
   `${OUT}/index.html`,
   `<!doctype html><meta charset="utf-8"><title>${config.addon.name}</title>` +
-    `<p>${config.addon.name} addon. Add <code>manifest.json</code> from this address in Nuvio. Last updated ${today}.</p>`,
+    `<p>${config.addon.name} addon. Add <code>manifest.json</code> from this address in Nuvio. ` +
+    `TV guide: <code>guide.json</code>. Last updated ${today}.</p>`,
 );
 
 mkdirSync('cache', { recursive: true });
 writeFileSync(CACHE_FILE, JSON.stringify(cache));
-console.log(`Done. ${catalogs.length} channels written to ${OUT}/`);
+console.log(`Done. ${catalogs.length} catalogs written to ${OUT}/`);

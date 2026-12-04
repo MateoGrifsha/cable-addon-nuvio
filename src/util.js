@@ -65,6 +65,35 @@ export function daysBetween(a, b) {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 }
 
+// The date (YYYY-MM-DD) `days` days after `date`.
+export function addDays(date, days) {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+// The date (YYYY-MM-DD) of an instant in the given timezone.
+export const dateIn = (timeZone, ms) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+
+// How far the timezone's clock is ahead of UTC at an instant, in ms.
+function zoneOffsetMs(timeZone, ms) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(new Date(ms)).map((p) => [p.type, p.value]),
+  );
+  const asUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+// The instant (epoch ms) of midnight at the start of `date` in the timezone.
+export function midnightIn(timeZone, date) {
+  const utcMidnight = Date.parse(`${date}T00:00:00Z`);
+  const first = utcMidnight - zoneOffsetMs(timeZone, utcMidnight);
+  // Check again at the result, in case a DST change lies between the two.
+  return utcMidnight - zoneOffsetMs(timeZone, first);
+}
+
 // Minimal .env loader for local runs (GitHub Actions passes real env vars).
 export function loadDotEnv(path = '.env') {
   if (!existsSync(path)) return;

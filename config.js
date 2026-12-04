@@ -4,7 +4,7 @@
 export default {
   addon: {
     id: 'community.cabletv',
-    version: '1.1.0',
+    version: '1.2.0',
     name: 'Cable TV',
     description: 'Daily movie channels, only titles with Albanian subtitles.',
   },
@@ -19,7 +19,16 @@ export default {
   // languages (ISO 639-2 codes; Albanian is "alb" / "sqi").
   subtitleLanguages: ['alb', 'sqi'],
 
-  moviesPerChannel: 20,
+  // Channels play movies back to back, like TV. Each build plans the schedule
+  // up to the end of tomorrow, so the guide always shows what's coming.
+  // A movie's slot is its runtime rounded up to this many minutes, so start
+  // times look like TV listings (20:15, 22:30, ...).
+  slotMinutes: 5,
+  // Used when a movie has no runtime.
+  defaultRuntimeMinutes: 110,
+
+  // How many past days the TV guide (guide.json) keeps for catch-up.
+  guideDays: 7,
 
   // Try not to repeat a movie on the same channel within this many days.
   avoidRepeatsDays: 7,
