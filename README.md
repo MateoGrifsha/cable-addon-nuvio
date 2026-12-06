@@ -10,7 +10,8 @@ with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel a
 - A **TV guide** (`guide.json`) lists every channel's schedule from the last 7 days to the end of
   tomorrow. The Nuvio Cable app uses it to tune into whatever is on, and for catch-up.
 - Each channel's row on Nuvio's home screen shows today's movies in airing order, with their times.
-- Only movies with **Albanian subtitles** on OpenSubtitles are included.
+- Only movies with **Albanian subtitles** are included: on OpenSubtitles, or on SubDL when a
+  `SUBDL_API_KEY` secret is set. Install a SubDL subtitle addon in Nuvio too, so those subtitles show.
 - No superhero or animated movies on the TMDB channels (Action, Comedy, Thriller, Stars).
 - Movies shown on a channel aren't repeated there for 7 days (if there are enough others).
 - A **Previously Shown** row lists everything from the last 30 days' lineups, newest first.

@@ -251,22 +251,71 @@ export async function traktCandidates({ imdb = false } = {}) {
 
 // ---------- Subtitles ----------
 
-// Whether OpenSubtitles (via the same Stremio addon Nuvio uses) has
-// subtitles in one of `languages`. Positive results are cached for 60 days,
-// negative ones for 14 (subtitles get added over time).
+// Whether a movie has subtitles in one of `languages` (ISO 639-2 codes): on
+// OpenSubtitles, through the same Stremio addon Nuvio uses, or else on SubDL
+// when SUBDL_API_KEY is set. Each source's answer is cached on its own:
+// positive results for 60 days, negative ones for 14 (subtitles get added
+// over time).
 export async function hasSubtitles(imdbId, { languages, cache }) {
-  const key = `${imdbId}:${languages.join(',')}`;
+  const langs = languages.join(',');
+  if (await cachedCheck(cache, `${imdbId}:${langs}`, () => openSubtitlesHas(imdbId, languages))) return true;
+  if (!process.env.SUBDL_API_KEY) return false;
+  return cachedCheck(cache, `subdl:${imdbId}:${langs}`, () => subdlHas(imdbId, languages));
+}
+
+// `check` answers true or false, or null when it can't tell right now (then
+// nothing is cached). A failed check falls back to the cached answer, if any.
+async function cachedCheck(cache, key, check) {
   const hit = cache.subtitles[key];
   if (hit && Date.now() - hit.checked < (hit.has ? 60 : 14) * DAY) return hit.has;
-
-  let data;
+  let has;
   try {
-    ({ data } = await fetchJson(`https://opensubtitles-v3.strem.io/subtitles/movie/${imdbId}.json`));
+    has = await check();
   } catch (err) {
     if (hit) return hit.has; // stale beats nothing
     throw err;
   }
-  const has = (data.subtitles || []).some((s) => languages.includes(s.lang));
+  if (has === null) return hit?.has ?? false;
   cache.subtitles[key] = { checked: Date.now(), has };
   return has;
+}
+
+async function openSubtitlesHas(imdbId, languages) {
+  const { data } = await fetchJson(`https://opensubtitles-v3.strem.io/subtitles/movie/${imdbId}.json`);
+  return (data.subtitles || []).some((s) => languages.includes(s.lang));
+}
+
+// SubDL (subdl.com, which kept Subscene's archive) has many Albanian
+// subtitles that OpenSubtitles lacks. Its language codes for ours:
+const SUBDL_LANGUAGES = { alb: 'SQ', sqi: 'SQ', eng: 'EN', ita: 'IT' };
+// SubDL doesn't publish a rate limit and refuses bursts, so it's asked one
+// movie at a time with a pause in between.
+const SUBDL_GAP_MS = 500;
+let subdlQueue = Promise.resolve();
+// Set once SubDL looks down or refuses the key: the rest of the build skips it.
+let subdlDown = null;
+
+async function subdlHas(imdbId, languages) {
+  const codes = [...new Set(languages.map((l) => SUBDL_LANGUAGES[l]).filter(Boolean))];
+  if (!codes.length || subdlDown) return null;
+  const url = new URL('https://api.subdl.com/api/v1/subtitles');
+  url.searchParams.set('api_key', process.env.SUBDL_API_KEY);
+  url.searchParams.set('imdb_id', imdbId);
+  url.searchParams.set('type', 'movie');
+  url.searchParams.set('languages', codes.join(','));
+  const ask = subdlQueue.then(async () => {
+    if (subdlDown) return null;
+    try {
+      const { data } = await fetchJson(url.toString(), { retries: 4 });
+      if (data.status) return (data.subtitles || []).length > 0;
+      if (/can't find/i.test(data.error ?? '')) return false; // not in SubDL's catalog
+      throw new Error(data.error || data.message || 'unknown error');
+    } catch (err) {
+      subdlDown = err.message;
+      console.warn(`  SubDL unavailable, using OpenSubtitles only for the rest of this build: ${err.message}`);
+      return null;
+    }
+  });
+  subdlQueue = ask.then(() => new Promise((r) => setTimeout(r, SUBDL_GAP_MS)));
+  return ask;
 }

@@ -39,6 +39,7 @@ jobs:
       - run: node src/build.js
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUBDL_API_KEY: ${{ secrets.SUBDL_API_KEY }}
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
           TRAKT_USERNAME: ${{ vars.TRAKT_USERNAME }}
           TRAKT_LIST: ${{ vars.TRAKT_LIST }}
