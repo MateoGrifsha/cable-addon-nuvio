@@ -11,7 +11,7 @@ with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel a
   tomorrow. The Nuvio Cable app uses it to tune into whatever is on, and for catch-up.
 - Each channel's row on Nuvio's home screen shows today's movies in airing order, with their times.
 - Only movies with **Albanian subtitles** on OpenSubtitles are included.
-- No superhero movies on the TMDB channels (Action, Comedy, Thriller, Stars).
+- No superhero or animated movies on the TMDB channels (Action, Comedy, Thriller, Stars).
 - Movies shown on a channel aren't repeated there for 7 days (if there are enough others).
 - A **Previously Shown** row lists everything from the last 30 days' lineups, newest first.
   Each movie says where and when it was on (e.g. "Shown on Action · 2 Dec"), and you can

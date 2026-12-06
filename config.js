@@ -3,6 +3,7 @@
 
 // TMDB keywords for superhero movies ("superhero", "superhero team", Marvel's
 // MCU and DC's DCEU), left out of the TMDB channels with `without_keywords`.
+// Animated movies (genre 16) are left out too, with `without_genres`.
 const NO_SUPERHEROES = '9715|155030|180547|229266';
 
 export default {
@@ -54,7 +55,7 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30, // how deep into the popularity ranking to pick from
-        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_keywords: NO_SUPERHEROES },
+        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_genres: '16', without_keywords: NO_SUPERHEROES },
       },
     },
     {
@@ -63,7 +64,7 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30,
-        params: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_keywords: NO_SUPERHEROES },
+        params: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_genres: '16', without_keywords: NO_SUPERHEROES },
       },
     },
     {
@@ -72,7 +73,7 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30,
-        params: { with_genres: '53', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_keywords: NO_SUPERHEROES },
+        params: { with_genres: '53', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_genres: '16', without_keywords: NO_SUPERHEROES },
       },
     },
     {
