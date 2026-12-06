@@ -1,7 +1,8 @@
 # Cable TV for Nuvio
 
 A Stremio-compatible addon that adds TV-style movie channels to Nuvio's home screen:
-**Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller** and **Hits**.
+**Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller** and **Stars** (action movies
+with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel and Jason Statham).
 
 - Channels play movies back to back on a fixed schedule, like TV. Each daily build (just after
   midnight, Albania time) plans the schedule up to the end of tomorrow; times never change once
@@ -10,6 +11,7 @@ A Stremio-compatible addon that adds TV-style movie channels to Nuvio's home scr
   tomorrow. The Nuvio Cable app uses it to tune into whatever is on, and for catch-up.
 - Each channel's row on Nuvio's home screen shows today's movies in airing order, with their times.
 - Only movies with **Albanian subtitles** on OpenSubtitles are included.
+- No superhero movies on the TMDB channels (Action, Comedy, Thriller, Stars).
 - Movies shown on a channel aren't repeated there for 7 days (if there are enough others).
 - A **Previously Shown** row lists everything from the last 30 days' lineups, newest first.
   Each movie says where and when it was on (e.g. "Shown on Action · 2 Dec"), and you can

@@ -1,6 +1,10 @@
 // Edit this file to change the channels. Secrets (API keys, Trakt username)
 // come from environment variables — see .env.example.
 
+// TMDB keywords for superhero movies ("superhero", "superhero team", Marvel's
+// MCU and DC's DCEU), left out of the TMDB channels with `without_keywords`.
+const NO_SUPERHEROES = '9715|155030|180547|229266';
+
 export default {
   addon: {
     id: 'community.cabletv',
@@ -50,7 +54,7 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30, // how deep into the popularity ranking to pick from
-        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 300 },
+        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_keywords: NO_SUPERHEROES },
       },
     },
     {
@@ -59,7 +63,7 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30,
-        params: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': 300 },
+        params: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_keywords: NO_SUPERHEROES },
       },
     },
     {
@@ -68,17 +72,27 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30,
-        params: { with_genres: '53', sort_by: 'popularity.desc', 'vote_count.gte': 300 },
+        params: { with_genres: '53', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_keywords: NO_SUPERHEROES },
       },
     },
     {
-      id: 'hits',
-      name: 'Cable · Hits',
+      id: 'stars',
+      name: 'Cable · Stars',
       source: {
         type: 'tmdb',
-        pages: 20,
-        // The most-voted movies on TMDB: the big, well-known titles.
-        params: { sort_by: 'vote_count.desc' },
+        pages: 15,
+        // Action, thriller and crime movies with Denzel Washington, Jean-Claude
+        // Van Damme, Steven Seagal, Tom Cruise (Mission: Impossible), Liam Neeson
+        // (Taken), Vin Diesel and Jason Statham (Fast & Furious). No animation
+        // or family movies (voice roles, Pink Panther).
+        params: {
+          with_cast: '5292|15111|23880|500|3896|12835|976',
+          with_genres: '28|53|80',
+          without_genres: '16|10751',
+          without_keywords: NO_SUPERHEROES,
+          sort_by: 'vote_count.desc',
+          'vote_count.gte': 200,
+        },
       },
     },
   ],
