@@ -206,6 +206,7 @@ async function scheduleChannel(channel) {
 }
 
 console.log(`Building schedules for ${today}${useTmdb ? '' : ' (no TMDB_API_KEY: using Cinemeta)'}`);
+console.log(`Subtitles checked on OpenSubtitles${process.env.SUBDL_API_KEY ? ' and SubDL' : ' only (no SUBDL_API_KEY)'}`);
 const lineups = [];
 for (const channel of config.channels) {
   const schedule = await scheduleChannel(channel);
