@@ -29,7 +29,8 @@ export async function fetchJson(url, { headers = {}, retries = 3 } = {}) {
   }
 }
 
-const redact = (url) => url.replace(/api_key=[^&]+/, 'api_key=***');
+// Hides TMDB's `api_key`, SubDL's `api_key` and YouTube's `key` in error messages.
+const redact = (url) => url.replace(/([?&](?:api_)?key=)[^&]+/g, '$1***');
 
 // Deterministic RNG so rebuilding on the same day gives the same lineup.
 function hashString(str) {

@@ -71,13 +71,16 @@ const ERAS = [
 export default {
   addon: {
     id: 'community.cabletv',
-    version: '1.3.0',
+    version: '1.4.0',
     name: 'Cable TV',
-    description: 'Daily movie channels, only titles with Albanian subtitles.',
+    description: 'Daily movie channels: movies with Albanian subtitles, and classic Albanian films.',
   },
 
   // Lineups change once a day, at midnight in this timezone.
   timezone: 'Europe/Tirane',
+
+  // Where the TV box is (ISO 3166 code): YouTube videos blocked there are left out.
+  country: 'AL',
 
   // Language for titles and descriptions from TMDB.
   language: 'en-US',
@@ -225,6 +228,31 @@ export default {
           sort_by: 'popularity.desc',
           'vote_count.gte': 100,
         },
+      },
+    },
+    {
+      id: 'shqip',
+      name: 'Cable · Filma Shqiptarë',
+      source: {
+        type: 'youtube',
+        // Classic Albanian films that play from YouTube. Needs YOUTUBE_API_KEY.
+        // Playlists by id: the part after "list=" in a playlist's link. Every
+        // build reads them again, so films added or removed show up the next day.
+        playlists: [
+          'PLFvKP78VY67g', // NewWay Movies: Albanian Kinostudio classics
+        ],
+        // Shorter videos (trailers, clips) are left out.
+        minMinutes: 40,
+        // Posters and stories come from TMDB when a film is found there: a film
+        // in this original language, shown by its original (Albanian) title.
+        originalLanguage: 'sq',
+        // Films found wrong on TMDB, or not at all: YouTube video id -> TMDB id
+        // (null: use the video's own title, thumbnail and description).
+        tmdb: {
+          'Ibe-8-9hT1Y': 391282, // Njësiti guerril (1969), spelled "Njesiti Gueril" on YouTube
+        },
+        // Videos to leave out, by YouTube video id (youtube.com/watch?v=<id>).
+        skip: [],
       },
     },
   ],

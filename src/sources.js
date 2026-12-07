@@ -97,7 +97,7 @@ export function fitsRules(hit, params = {}, exclude = {}) {
 // movies that pass the channel's filters.
 export function cachedCandidates(params, exclude, cache) {
   return Object.entries(cache.movies)
-    .filter(([, hit]) => fitsRules(hit, params, exclude))
+    .filter(([id, hit]) => !isYoutubeId(id) && fitsRules(hit, params, exclude))
     .map(([id]) => (/^\d+$/.test(id) ? Number(id) : id));
 }
 
@@ -126,6 +126,8 @@ export async function tmdbCandidates(source, { language, rand, used, count = 8 }
 // facts `fitsRules` checks (genres, keywords, collection, ...).
 export async function getMovie(tmdbId, { language, cache }) {
   const hit = cache.movies[tmdbId];
+  // YouTube films are kept up to date by youtubeCandidates.
+  if (isYoutubeId(tmdbId)) return hit?.movie ?? null;
   const isImdb = String(tmdbId).startsWith('tt');
   const fresh = hit && Date.now() - hit.fetched < 30 * DAY;
   if (isImdb) {
@@ -194,8 +196,9 @@ async function addTmdbFacts(imdbId, entry, { language, cache }) {
 }
 
 // Title logo and extra backdrops for the TV guide, from TMDB, cached for 30
-// days. `key` is the movie's cache key (TMDB id, or IMDb id for movies that
-// came from Cinemeta). Returns { logo, backdrops } with full image URLs.
+// days. `key` is the movie's cache key (TMDB id, IMDb id for movies that came
+// from Cinemeta, or a YouTube film's id). Returns { logo, backdrops } with
+// full image URLs.
 export async function getImages(key, movie, { cache }) {
   cache.images ??= {};
   const hit = cache.images[key];
@@ -203,8 +206,9 @@ export async function getImages(key, movie, { cache }) {
 
   let images;
   try {
-    let tmdbId = /^\d+$/.test(String(key)) ? key : null;
-    if (!tmdbId && movie?.id) {
+    // A YouTube film found on TMDB has its TMDB id in its facts.
+    let tmdbId = /^\d+$/.test(String(key)) ? key : (cache.movies[key]?.facts?.id ?? null);
+    if (!tmdbId && movie?.id?.startsWith('tt')) {
       const found = await tmdbRequest(`/find/${movie.id}`, { external_source: 'imdb_id' });
       tmdbId = found.movie_results?.[0]?.id ?? null;
     }
@@ -333,6 +337,228 @@ export async function traktCandidates({ imdb = false } = {}) {
     if (page >= pageCount) break;
   }
   return ids;
+}
+
+// ---------- YouTube ----------
+
+// Films from YouTube playlists (channels with source type 'youtube') play from
+// YouTube in the Nuvio Cable app. Their ids start with this prefix, and this
+// addon serves their details and the YouTube stream itself (see build.js).
+export const YOUTUBE_PREFIX = 'cabletv-yt-';
+export const isYoutubeId = (id) => String(id).startsWith(YOUTUBE_PREFIX);
+
+async function youtubeRequest(path, params) {
+  const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, v);
+  url.searchParams.set('key', process.env.YOUTUBE_API_KEY);
+  return (await fetchJson(url.toString())).data;
+}
+
+// The films in a channel's playlists that play in `country`, as movie ids in
+// playlist order, with their details in cache.movies. A film uploaded twice is
+// listed once (the HD upload, if one is). Null when YOUTUBE_API_KEY isn't set.
+// Costs 2 units of the API's free 10,000 a day per 50 videos.
+export async function youtubeCandidates(source, { language, country, cache }) {
+  if (!process.env.YOUTUBE_API_KEY) return null;
+  const videoIds = [];
+  for (const playlistId of source.playlists ?? []) {
+    let pageToken;
+    do {
+      const page = await youtubeRequest('playlistItems', { part: 'contentDetails', playlistId, maxResults: 50, pageToken });
+      videoIds.push(...(page.items ?? []).map((item) => item.contentDetails?.videoId).filter(Boolean));
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+  }
+  const wanted = [...new Set(videoIds)].filter((id) => !source.skip?.includes(id));
+
+  // Deleted and private videos don't come back here.
+  const videos = new Map();
+  for (let i = 0; i < wanted.length; i += 50) {
+    const ids = wanted.slice(i, i + 50).join(',');
+    const page = await youtubeRequest('videos', { part: 'snippet,contentDetails,status', id: ids, maxResults: 50 });
+    for (const video of page.items ?? []) videos.set(video.id, video);
+  }
+
+  const ids = [];
+  const byFilm = new Map(); // TMDB id -> its place in `ids`
+  for (const videoId of wanted) {
+    const video = videos.get(videoId);
+    if (!video || !playsIn(video, country) || videoMinutes(video) < (source.minMinutes ?? 40)) continue;
+    const id = await youtubeMovie(video, { source, language, cache });
+    const film = cache.movies[id].facts.id;
+    if (!film) ids.push(id);
+    else if (!byFilm.has(film)) byFilm.set(film, ids.push(id) - 1);
+    else if (isHd(video) && !cache.movies[ids[byFilm.get(film)]].youtube.hd) ids[byFilm.get(film)] = id;
+  }
+  return ids;
+}
+
+// Whether the app can play a video in `country` (ISO 3166 code).
+function playsIn(video, country) {
+  const { status = {}, contentDetails = {}, snippet = {} } = video;
+  if (status.privacyStatus === 'private' || (status.uploadStatus && status.uploadStatus !== 'processed')) return false;
+  if (snippet.liveBroadcastContent && snippet.liveBroadcastContent !== 'none') return false;
+  // Age-restricted videos only play for signed-in YouTube accounts; the app has none.
+  if (contentDetails.contentRating?.ytRating === 'ytAgeRestricted') return false;
+  const region = contentDetails.regionRestriction;
+  if (country && region) {
+    if (region.blocked?.includes(country)) return false;
+    if (region.allowed && !region.allowed.includes(country)) return false;
+  }
+  return true;
+}
+
+const isHd = (video) => video.contentDetails?.definition === 'hd';
+
+// "PT1H32M10S" -> 93 (minutes, rounded up).
+function videoMinutes(video) {
+  const m = String(video.contentDetails?.duration ?? '').match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!m) return 0;
+  const n = (i) => Number(m[i] ?? 0);
+  return Math.ceil(n(1) * 1440 + n(2) * 60 + n(3) + n(4) / 60);
+}
+
+// A video as a movie in cache.movies, kept for 30 days (or until its title or
+// its `tmdb` setting changes); returns its id. Details come from TMDB when the
+// film is found there, else from the video. The runtime is always the video's.
+async function youtubeMovie(video, { source, language, cache }) {
+  const id = YOUTUBE_PREFIX + video.id;
+  const minutes = videoMinutes(video);
+  const hd = isHd(video);
+  const setting = source.tmdb?.[video.id]; // a TMDB id, null for none, undefined to search
+  const key = JSON.stringify([video.snippet?.title, setting === undefined ? 'search' : setting, source.originalLanguage]);
+  const hit = cache.movies[id];
+  if (hit?.movie && hit.youtube?.key === key && Date.now() - hit.fetched < 30 * DAY) {
+    hit.youtube.hd = hd;
+    hit.movie.runtime = `${minutes} min`;
+    hit.facts.runtime = minutes;
+    return id;
+  }
+
+  const fromVideo = videoDetails(video);
+  let film = null;
+  let fetched = Date.now();
+  if (process.env.TMDB_API_KEY && setting !== null) {
+    try {
+      const tmdbId = setting ?? (await findOnTmdb(fromVideo, { language, originalLanguage: source.originalLanguage }));
+      if (tmdbId) film = await tmdbRequest(`/movie/${tmdbId}`, { language, append_to_response: 'keywords' });
+    } catch (err) {
+      console.warn(`  could not look up "${video.snippet?.title}" on TMDB: ${err.message}`);
+      fetched = 0; // look again next build
+    }
+  }
+
+  const year = film?.release_date?.slice(0, 4) || fromVideo.year;
+  const genres = film ? film.genres.map((g) => g.name) : fromVideo.genres;
+  const { en, sq } = fromVideo.stories;
+  const story = String(language).startsWith('sq') ? sq || en : en || sq;
+  const filmName = film && (film.original_language === source.originalLanguage ? film.original_title : film.title);
+  const movie = {
+    id,
+    type: 'movie',
+    name: filmName || fromVideo.names[0] || video.snippet?.title,
+    poster: film?.poster_path ? `${IMG}/w500${film.poster_path}` : fromVideo.thumbnail,
+    background: film?.backdrop_path ? `${IMG}/original${film.backdrop_path}` : fromVideo.thumbnail,
+    description: film?.overview || story || undefined,
+    releaseInfo: year || undefined,
+    imdbRating: film?.vote_average ? film.vote_average.toFixed(1) : undefined,
+    genres: genres.length ? genres : undefined,
+    runtime: `${minutes} min`,
+  };
+  const facts = {
+    id: film?.id ?? null,
+    genres: film ? film.genres.map((g) => g.id) : genres.map((g) => GENRE_IDS[g]).filter(Boolean),
+    keywords: film ? (film.keywords?.keywords ?? []).map((k) => k.id) : undefined,
+    collection: film?.belongs_to_collection?.id ?? null,
+    released: film?.release_date || (year ? `${year}-07-01` : null),
+    language: film?.original_language || video.snippet?.defaultAudioLanguage?.slice(0, 2) || null,
+    runtime: minutes,
+  };
+  cache.movies[id] = { fetched, movie, facts, youtube: { videoId: video.id, key, hd } };
+  return id;
+}
+
+// Words in video titles that tell the genre, as in "(Full War Movie)".
+const TITLE_GENRES = {
+  action: 'Action', adventure: 'Adventure', comedy: 'Comedy', crime: 'Crime', drama: 'Drama',
+  history: 'History', love: 'Romance', romance: 'Romance', thriller: 'Thriller', war: 'War',
+};
+// Words in video titles that aren't part of the film's name.
+const TITLE_NOISE =
+  /\b(full|movies?|films?|shqiptare?|albanian|old|classics?|vintage|remastered|restored|original|version|with|english|french|subtitles?|subt|year|hd)\b/gi;
+
+// What a video's title and description tell about the film. Titles look like
+// 'Kapedani / The Capitain 1972  (Full Comedy Movie)' or 'Nje vonesë e Vogël
+// "A short delay" 1982', and descriptions may tell the story after "ENG-"
+// (in English) and "ALB-" (in Albanian).
+function videoDetails(video) {
+  const { title = '', description = '', thumbnails = {} } = video.snippet ?? {};
+  const year = title.match(/\b(19[3-9]\d|20[0-4]\d)\b/)?.[1] ?? null;
+  const quoted = [...title.matchAll(/["“”]\s*([^"“”]+?)\s*["“”]/g)].map((m) => m[1]);
+  const parts = title
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/["“”][^"“”]*["“”]/g, ' / ')
+    .split(/\s*[/|]\s*|\s+-\s*|\s*-\s+/);
+  const cleanName = (part) =>
+    part
+      .replace(/\bfull\b.*?\bmovie\b/gi, ' ')
+      .replace(/\b(19|20)\d\d\b/g, ' ')
+      .replace(TITLE_NOISE, ' ')
+      .replace(/[^\p{L}\p{N}' ]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const names = [...new Set([...parts, ...quoted].map(cleanName))].filter((n) => n.replace(/[^\p{L}]/gu, '').length >= 3);
+  const genres = [...new Set((title.toLowerCase().match(/[a-z]+/g) ?? []).map((w) => TITLE_GENRES[w]).filter(Boolean))];
+  const thumbnail = (thumbnails.maxres ?? thumbnails.standard ?? thumbnails.high ?? thumbnails.medium)?.url;
+  return { year, names, genres, thumbnail, stories: { en: storyAfter(description, 'ENG'), sq: storyAfter(description, 'ALB') } };
+}
+
+// The paragraph after "ENG-" or "ALB-" at the start of a line.
+function storyAfter(description, tag) {
+  const start = new RegExp(`(?:^|\\n)[ \\t]*${tag}[ \\t]*[-–:][ \\t]*`).exec(description);
+  if (!start) return null;
+  const rest = description.slice(start.index + start[0].length);
+  const end = rest.search(/\n[ \t]*\n|\n[ \t]*(?:ENG|ALB)[ \t]*[-–:]/);
+  return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, ' ').trim() || null;
+}
+
+// The TMDB id of the film a video is, from the names in its title: a film in
+// `originalLanguage` (when set) from the title's year, give or take one, whose
+// title has at least half the name's words. If none is found, a title with a
+// typo gets one more chance: a name's first word alone, for a film from
+// exactly that year.
+async function findOnTmdb({ names, year }, { language, originalLanguage }) {
+  const tries = names.flatMap((name) => (year ? [{ query: name, year }, { query: name }] : [{ query: name }]));
+  if (year) {
+    for (const name of names) {
+      const word = name.split(' ')[0];
+      if (word.length >= 5 && word !== name) tries.push({ query: word, year, exact: true });
+    }
+  }
+  for (const { query, year: searchYear, exact } of tries) {
+    const { results = [] } = await tmdbRequest('/search/movie', {
+      query, language, include_adult: 'false', ...(searchYear && { year: searchYear }),
+    });
+    const film = results.find((m) => {
+      if (originalLanguage && m.original_language !== originalLanguage) return false;
+      const filmYear = Number(m.release_date?.slice(0, 4));
+      if (exact) return filmYear === Number(year);
+      if (year && filmYear && Math.abs(filmYear - Number(year)) > 1) return false;
+      return sharesWords(query, [m.title, m.original_title]);
+    });
+    if (film) return film.id;
+  }
+  return null;
+}
+
+// "Lulëkuqet mbi mure" -> ['lulekuqet', 'mbi', 'mure'].
+const words = (text) =>
+  String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+function sharesWords(name, titles) {
+  const wanted = words(name);
+  const have = new Set(titles.flatMap(words));
+  return wanted.filter((w) => have.has(w)).length * 2 >= wanted.length;
 }
 
 // ---------- Subtitles ----------

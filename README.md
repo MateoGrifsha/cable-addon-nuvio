@@ -3,8 +3,9 @@
 A Stremio-compatible addon that adds TV-style movie channels to Nuvio's home screen:
 **Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller**, **Stars** (action movies
 with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel and Jason Statham),
-**Drama** (romance, romantic comedies and emotional family movies) and **Animation** (classic family
-animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...).
+**Drama** (romance, romantic comedies and emotional family movies), **Animation** (classic family
+animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...) and **Filma Shqiptarë**
+(classic Albanian films that play from YouTube).
 
 - Channels play movies back to back on a fixed schedule, like TV. Each daily build (just after
   midnight, Albania time) plans the schedule up to the end of tomorrow; times don't change once
@@ -25,7 +26,13 @@ animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...).
   Each movie says where and when it was on (e.g. "Shown on Action · 2 Dec"), and you can
   filter the row by channel in Nuvio's Discover/See All view. It starts filling the day after
   the first build.
-- Playback uses your existing Nuvio plugins/addons. This addon only provides the lineups.
+- Playback uses your existing Nuvio plugins/addons. This addon only provides the lineups, except
+  on YouTube channels (below).
+- **Filma Shqiptarë** plays the films in a YouTube playlist (`config.js` has its link). Each build
+  reads the playlist again, so films you add show up on the schedule within a day or two, and
+  films taken down come off it. Details come from TMDB when the film is there, else from the
+  video. These films aren't checked for subtitles: they're in Albanian. This addon serves their
+  stream itself (the YouTube video), and the Nuvio Cable app plays it on the box.
 
 It runs for free on GitHub: a scheduled GitHub Action builds the lineups daily and publishes
 them to GitHub Pages as static files, so there's no server to keep running.
@@ -36,12 +43,16 @@ them to GitHub Pages as static files, so there's no server to keep running.
 2. **Trakt Client ID**: create an app at <https://trakt.tv/oauth/applications/new>
    (any name; use `urn:ietf:wg:oauth:2.0:oob` as the redirect URI). Your Trakt profile must be **public**.
 3. Movies you favorite on Trakt (or put on your watchlist or a custom list) go to the Favorites channel.
+4. **YouTube API key** (for Filma Shqiptarë; without it that channel is skipped): at
+   <https://console.cloud.google.com/>, create a project, enable **YouTube Data API v3**, then
+   **Credentials → Create credentials → API key**. Limit the key to that API. Reading the playlist
+   uses a handful of the 10,000 free units a day.
 
 ## Deploy on GitHub
 
 1. Create a new **public** GitHub repository and push this folder to it.
 2. In the repo, go to **Settings → Secrets and variables → Actions**:
-   - **Secrets** tab: add `TMDB_API_KEY` and `TRAKT_CLIENT_ID`.
+   - **Secrets** tab: add `TMDB_API_KEY`, `TRAKT_CLIENT_ID` and `YOUTUBE_API_KEY`.
    - **Variables** tab: add `TRAKT_USERNAME`. Optionally add `TRAKT_LIST`:
      `favorites` (default), `watchlist`, or the slug of a custom list (the last part of its URL).
 3. **Settings → Pages → Source**: choose **GitHub Actions**.
@@ -91,6 +102,18 @@ To keep a movie or a whole series off every channel, add its TMDB id to `exclude
 `exclude.collections` (the number in its themoviedb.org address); for a kind of movie, add a TMDB
 keyword id to `exclude.keywords`.
 
+A YouTube channel takes playlists by id (the part after `list=` in the playlist's link):
+
+```js
+{ id: 'shqip', name: 'Cable · Filma Shqiptarë', source: { type: 'youtube',
+  playlists: ['PLFvKP78VY67g'], minMinutes: 40, originalLanguage: 'sq', tmdb: {}, skip: [] } },
+```
+
+Videos shorter than `minMinutes`, age-restricted ones and ones blocked in `country` are left out,
+and a film uploaded twice is shown once (the HD upload, if there is one). The build finds each film on
+TMDB by its title. For a film it finds wrong or not at all, map the video id to the right TMDB id in
+`tmdb` (or to `null` to use the video's own details), and put videos to leave out in `skip`.
+
 When you change a channel, the next build (pushing to GitHub starts one) plans it again from the
 next movie on, and takes movies that break its new rules out of the guide and Previously Shown,
 past days included.
@@ -98,8 +121,8 @@ past days included.
 ## Files
 
 - `config.js`: channels and settings
-- `src/build.js`: extends the schedules and builds `public/manifest.json`, `public/guide.json`
-  and one catalog file per channel
-- `src/sources.js`: TMDB, Trakt and OpenSubtitles lookups
+- `src/build.js`: extends the schedules and builds `public/manifest.json`, `public/guide.json`,
+  one catalog file per channel, and the YouTube films' details and streams
+- `src/sources.js`: TMDB, Trakt, YouTube and subtitle lookups
 - `src/serve.js`: local test server
 - `.github/workflows/update-channels.yml`: daily build and deploy

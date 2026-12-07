@@ -2,6 +2,8 @@
 //   public/manifest.json
 //   public/guide.json                            TV guide: every channel's schedule with start/end times
 //   public/catalog/movie/cabletv-<channel>.json  today's movies on a channel, in airing order
+//   public/meta/movie/cabletv-yt-<video>.json    a YouTube film's details
+//   public/stream/movie/cabletv-yt-<video>.json  a YouTube film's stream (its YouTube id)
 // Run once a day (GitHub Actions does this) to extend the schedule.
 //
 // Each channel plays movies back to back, like TV. The schedule is kept in the
@@ -13,7 +15,8 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
 import {
-  cachedCandidates, cinemetaCandidates, fitsRules, getImages, getMovie, hasSubtitles, tmdbCandidates, traktCandidates,
+  cachedCandidates, cinemetaCandidates, fitsRules, getImages, getMovie, hasSubtitles, isYoutubeId, tmdbCandidates,
+  traktCandidates, YOUTUBE_PREFIX, youtubeCandidates,
 } from './sources.js';
 import { addDays, dateIn, daysBetween, loadDotEnv, midnightIn, seededRandom, shuffle, todayIn } from './util.js';
 
@@ -97,6 +100,23 @@ const eraParams = (era) =>
 
 const sumMinutes = (picked) => picked.reduce((n, p) => n + slotMinutes(p.movie), 0);
 
+// Each YouTube channel's films, read from its playlists once per build. Null
+// when YouTube couldn't be reached (the films it listed last time are used).
+const youtubeLists = {};
+async function youtubeList(channel) {
+  if (!(channel.id in youtubeLists)) {
+    let ids = null;
+    try {
+      ids = await youtubeCandidates(channel.source, { language, country: config.country, cache });
+      if (ids) (cache.youtubeLists ??= {})[channel.id] = ids;
+    } catch (err) {
+      console.warn(`  ${channel.name}: could not read the YouTube playlists (${err.message})`);
+    }
+    youtubeLists[channel.id] = ids;
+  }
+  return youtubeLists[channel.id];
+}
+
 // Picks movies for a channel until they fill `minutesNeeded` minutes. With
 // `eras`, each era fills its share of the time, and if one runs short of
 // movies, movies from any year make up the rest. Returns [{ tmdbId, movie }]
@@ -125,19 +145,27 @@ async function planMovies(channel, minutesNeeded) {
 // if the channel can't be built.
 async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), label, seed } = {}) {
   const rand = seededRandom(`${today}:${channel.id}${seed === undefined ? '' : `:${seed}`}`);
-  const isTrakt = channel.source.type === 'trakt';
+  const { type } = channel.source;
+  // Trakt and YouTube channels get their whole list at once.
+  const isList = type === 'trakt' || type === 'youtube';
   const source = { ...channel.source, params };
   const usedPages = new Set();
 
   const history = cache.history[channel.id] ?? {};
 
-  // If TMDB or Trakt is down, fall back (once) to cached movies: the last
-  // known Trakt list, or cached movies of the channel's genres, plus
-  // everything this channel showed in the past.
+  // If TMDB, Trakt or YouTube is down, fall back (once) to cached movies: the
+  // last known Trakt or YouTube list, or cached movies of the channel's
+  // genres, plus everything this channel showed in the past.
   let usedFallback = false;
   async function nextCandidates() {
     try {
-      if (!isTrakt) {
+      if (type === 'youtube') {
+        if (!process.env.YOUTUBE_API_KEY) return null;
+        const ids = await youtubeList(channel);
+        if (!ids) throw new Error('YouTube unavailable');
+        return ids;
+      }
+      if (type !== 'trakt') {
         return useTmdb
           ? await tmdbCandidates(source, { language, rand, used: usedPages })
           : await cinemetaCandidates(source, { rand, used: usedPages, cache });
@@ -149,7 +177,10 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
       if (usedFallback) return [];
       usedFallback = true;
       console.warn(`  ${channel.name}: could not get new candidates (${err.message}), using cached movies`);
-      const pool = isTrakt ? (cache.traktList ?? []) : cachedCandidates(params, exclude, cache);
+      const pool =
+        type === 'trakt' ? (cache.traktList ?? [])
+        : type === 'youtube' ? (cache.youtubeLists?.[channel.id] ?? [])
+        : cachedCandidates(params, exclude, cache);
       return [...new Set([...pool, ...Object.values(history).flat()])];
     }
   }
@@ -161,6 +192,11 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
       .filter(([date]) => daysBetween(date, today) <= config.avoidRepeatsDays)
       .flatMap(([, ids]) => ids),
   );
+  // Movie id -> the last day it was (or is planned to be) on this channel.
+  const lastShown = {};
+  for (const [date, ids] of Object.entries(history)) {
+    for (const id of ids) if (!(lastShown[id] >= date)) lastShown[id] = date;
+  }
 
   const picked = [];
   let pickedMinutes = 0;
@@ -177,6 +213,9 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
           try {
             const movie = await getMovie(tmdbId, { language, cache });
             if (!movie || !fitsRules(cache.movies[tmdbId], params, exclude)) return null;
+            // YouTube films aren't checked for subtitles: they're in their
+            // playlist's language (Albanian on the Albanian films channel).
+            if (type === 'youtube') return { tmdbId, movie };
             return (await hasSubtitles(movie.id, { languages, cache })) ? { tmdbId, movie } : null;
           } catch (err) {
             console.warn(`  could not check movie ${tmdbId}: ${err.message}`);
@@ -194,10 +233,11 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
     }
   }
 
-  for (let round = 0; round < (isTrakt ? 1 : MAX_ROUNDS) && !full(); round++) {
+  for (let round = 0; round < (isList ? 1 : MAX_ROUNDS) && !full(); round++) {
     const candidates = await nextCandidates();
     if (!candidates) {
-      console.warn(`- ${channel.name}: skipped (TRAKT_CLIENT_ID / TRAKT_USERNAME not set)`);
+      const needs = type === 'youtube' ? 'YOUTUBE_API_KEY' : 'TRAKT_CLIENT_ID / TRAKT_USERNAME';
+      console.warn(`- ${channel.name}: skipped (${needs} not set)`);
       return null;
     }
     const fresh = shuffle(candidates.filter((id) => !seen.has(id) && !taken.has(id)), rand);
@@ -206,8 +246,10 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
     deferred.push(...fresh.filter((id) => recent.has(id)));
     await check(fresh.filter((id) => !recent.has(id)));
   }
-  // Still short? Fall back to recently shown movies.
-  await check(deferred.filter((id) => !taken.has(id)));
+  // Still short? Fall back to recently shown movies, those shown longest ago
+  // first, so a short list goes round before anything repeats.
+  const oldestFirst = (a, b) => (lastShown[a] ?? '').localeCompare(lastShown[b] ?? '');
+  await check(deferred.filter((id) => !taken.has(id)).sort(oldestFirst));
 
   const name = label ? `${channel.name}, ${label}` : channel.name;
   console.log(`  ${name}: picked ${picked.length} movies (checked ${checked} of ${seen.size} candidates)`);
@@ -237,6 +279,9 @@ async function scheduleChannel(channel) {
     for (const date of Object.keys(history)) if (daysBetween(date, today) <= 0) delete history[date];
   }
   const planned = (cache.schedule[channel.id] ?? []).filter((p) => p.end > guideFrom);
+  // A YouTube channel's playlists are read first, so films no longer in them
+  // come off the schedule.
+  if (channel.source.type === 'youtube' && process.env.YOUTUBE_API_KEY) await youtubeList(channel);
   const schedule = await applyRules(channel, planned, history);
 
   // Continue where the schedule ends. After a long break without builds,
@@ -277,10 +322,14 @@ async function scheduleChannel(channel) {
 //   the catch-up guide), and the schedule is planned again from the first
 //   one that is on air or still to come;
 // - if the channel's settings changed since it was planned, it's planned
-//   again from the next movie, so the changes show up right away.
+//   again from the next movie, so the changes show up right away;
+// - on a YouTube channel, films no longer in its playlists (or that can't
+//   play any more) come off like rule breakers, when the playlists could be read.
 async function applyRules(channel, planned, history) {
   const params = channelParams(channel);
-  const ok = (id) => fitsRules(cache.movies[id], params, exclude);
+  const listed = channel.source.type === 'youtube' && youtubeLists[channel.id];
+  const available = listed ? new Set(listed) : null;
+  const ok = (id) => fitsRules(cache.movies[id], params, exclude) && (!available || available.has(id));
   await loadFacts([...planned.map((p) => p.id), ...Object.values(history).flat()]);
 
   const settings = JSON.stringify({ source: channel.source, exclude });
@@ -307,7 +356,10 @@ async function applyRules(channel, planned, history) {
   const gone = planned.slice(0, cut).length - schedule.length;
   const replanned = planned.length - cut;
   if (gone || replanned) {
-    const why = changed && cut !== broken ? 'settings changed' : 'rules changed';
+    const why =
+      changed && cut !== broken ? 'settings changed'
+      : available ? 'rules changed or films gone from YouTube'
+      : 'rules changed';
     console.log(`  ${channel.name}: ${why}; ${gone} past movies dropped, ${replanned} planned again`);
   }
   return schedule;
@@ -358,6 +410,31 @@ if (archive) catalogs.push(archive);
 
 await loadGuideImages();
 writeGuide();
+const youtubeFilms = writeYoutubeFiles();
+
+// YouTube films: Nuvio asks this addon for their details and stream (see the
+// manifest's idPrefixes), here as static files: every film in a playlist now,
+// on a schedule, or in the history. Returns how many there are.
+function writeYoutubeFiles() {
+  const ids = [
+    ...new Set([
+      ...Object.values(youtubeLists).flatMap((list) => list ?? []),
+      ...lineups.flatMap(({ schedule }) => schedule.map((p) => p.id)),
+      ...Object.values(cache.history).flatMap((days) => Object.values(days).flat()),
+    ]),
+  ].filter((id) => isYoutubeId(id) && cache.movies[id]?.movie);
+  if (!ids.length) return 0;
+  mkdirSync(`${OUT}/meta/movie`, { recursive: true });
+  mkdirSync(`${OUT}/stream/movie`, { recursive: true });
+  for (const id of ids) {
+    const { movie, youtube } = cache.movies[id];
+    writeFileSync(`${OUT}/meta/movie/${id}.json`, JSON.stringify({ meta: movie }));
+    const stream = { name: 'YouTube', title: movie.name, ytId: youtube.videoId };
+    writeFileSync(`${OUT}/stream/movie/${id}.json`, JSON.stringify({ streams: [stream] }));
+  }
+  console.log(`- YouTube: details and streams for ${ids.length} films`);
+  return ids.length;
+}
 
 // Title logos and extra backdrops for the guide's movies (TMDB only). The app
 // uses them while a channel loads; without them it still works.
@@ -481,7 +558,11 @@ function buildArchive() {
 
 const manifest = {
   ...config.addon,
-  resources: ['catalog'],
+  resources: [
+    'catalog',
+    // Details and streams of the YouTube films (see writeYoutubeFiles).
+    ...(youtubeFilms ? ['meta', 'stream'].map((name) => ({ name, types: ['movie'], idPrefixes: [YOUTUBE_PREFIX] })) : []),
+  ],
   types: ['movie'],
   catalogs,
 };
