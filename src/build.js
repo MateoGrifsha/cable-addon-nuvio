@@ -6,11 +6,15 @@
 //
 // Each channel plays movies back to back, like TV. The schedule is kept in the
 // cache between builds and every build extends it to the end of tomorrow, so
-// times never change once they are in the guide.
+// times don't change once they are in the guide. Except: when a channel's
+// settings in config.js change, it's planned again from the next movie on, and
+// movies that break its rules come off the schedule (and the guide) entirely.
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
-import { cachedCandidates, cinemetaCandidates, getImages, getMovie, hasSubtitles, tmdbCandidates, traktCandidates } from './sources.js';
+import {
+  cachedCandidates, cinemetaCandidates, fitsRules, getImages, getMovie, hasSubtitles, tmdbCandidates, traktCandidates,
+} from './sources.js';
 import { addDays, dateIn, daysBetween, loadDotEnv, midnightIn, seededRandom, shuffle, todayIn } from './util.js';
 
 loadDotEnv();
@@ -27,6 +31,7 @@ cache.movies ??= {};
 cache.subtitles ??= {};
 cache.history ??= {}; // channel id -> date -> movie ids on that day (repeats and "Previously Shown")
 cache.schedule ??= {}; // channel id -> [{ id, start, end }], times in epoch ms
+cache.settings ??= {}; // channel id -> the settings its schedule was planned with
 
 // Without a TMDB key, movie lists and details come from Cinemeta instead.
 const useTmdb = Boolean(process.env.TMDB_API_KEY);
@@ -72,11 +77,56 @@ const clock = (ms) =>
   new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
 const shortName = (name) => name.replace(/^Cable\s*·\s*/, '');
 
-// Picks movies for a channel until they fill `minutesNeeded` minutes.
-// Returns [{ tmdbId, movie }], or null if the channel can't be built.
-async function pickMovies(channel, minutesNeeded) {
-  const rand = seededRandom(`${today}:${channel.id}`);
+// Kept off every channel (see config.exclude).
+const exclude = config.exclude ?? {};
+
+// The TMDB discover filters a channel's movies must pass: its own, `extra`
+// (an era's dates), and the config's excluded keywords. Excluded collections
+// and movies can't be filtered on TMDB; `fitsRules` checks those after.
+function channelParams(channel, extra = {}) {
+  const params = { ...channel.source.params, ...extra };
+  const keywords = [params.without_keywords, ...(exclude.keywords ?? [])].filter(Boolean).join('|');
+  if (keywords) params.without_keywords = keywords;
+  return params;
+}
+
+const eraParams = (era) =>
+  Object.fromEntries(
+    Object.entries({ 'primary_release_date.gte': era.from, 'primary_release_date.lte': era.to }).filter(([, v]) => v),
+  );
+
+const sumMinutes = (picked) => picked.reduce((n, p) => n + slotMinutes(p.movie), 0);
+
+// Picks movies for a channel until they fill `minutesNeeded` minutes. With
+// `eras`, each era fills its share of the time, and if one runs short of
+// movies, movies from any year make up the rest. Returns [{ tmdbId, movie }]
+// in a random order, or null if the channel can't be built.
+async function planMovies(channel, minutesNeeded) {
+  const eras = channel.source.eras ?? [];
+  if (!eras.length) return pickMovies(channel, channelParams(channel), minutesNeeded);
+
+  const taken = new Set();
+  const picked = [];
+  for (const [i, era] of eras.entries()) {
+    const minutes = Math.ceil(minutesNeeded * era.share);
+    const got = await pickMovies(channel, channelParams(channel, eraParams(era)), minutes, { taken, label: era.name, seed: i });
+    if (!got) return null;
+    picked.push(...got);
+  }
+  const short = minutesNeeded - sumMinutes(picked);
+  if (short > 0) {
+    picked.push(...((await pickMovies(channel, channelParams(channel), short, { taken, label: 'any year', seed: 'fill' })) ?? []));
+  }
+  return shuffle(picked, seededRandom(`${today}:${channel.id}:order`));
+}
+
+// Picks movies passing `params` until they fill `minutesNeeded` minutes,
+// leaving out (and adding to) `taken`. Returns [{ tmdbId, movie }], or null
+// if the channel can't be built.
+async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), label, seed } = {}) {
+  const rand = seededRandom(`${today}:${channel.id}${seed === undefined ? '' : `:${seed}`}`);
   const isTrakt = channel.source.type === 'trakt';
+  const source = { ...channel.source, params };
   const usedPages = new Set();
 
   const history = cache.history[channel.id] ?? {};
@@ -89,8 +139,8 @@ async function pickMovies(channel, minutesNeeded) {
     try {
       if (!isTrakt) {
         return useTmdb
-          ? await tmdbCandidates(channel.source, { language, rand, used: usedPages })
-          : await cinemetaCandidates(channel.source, { rand, used: usedPages, cache });
+          ? await tmdbCandidates(source, { language, rand, used: usedPages })
+          : await cinemetaCandidates(source, { rand, used: usedPages, cache });
       }
       const ids = await traktCandidates({ imdb: !useTmdb });
       if (ids) cache.traktList = ids;
@@ -99,7 +149,7 @@ async function pickMovies(channel, minutesNeeded) {
       if (usedFallback) return [];
       usedFallback = true;
       console.warn(`  ${channel.name}: could not get new candidates (${err.message}), using cached movies`);
-      const pool = isTrakt ? (cache.traktList ?? []) : cachedCandidates(channel.source, cache);
+      const pool = isTrakt ? (cache.traktList ?? []) : cachedCandidates(params, exclude, cache);
       return [...new Set([...pool, ...Object.values(history).flat()])];
     }
   }
@@ -126,7 +176,7 @@ async function pickMovies(channel, minutesNeeded) {
         batch.map(async (tmdbId) => {
           try {
             const movie = await getMovie(tmdbId, { language, cache });
-            if (!movie) return null;
+            if (!movie || !fitsRules(cache.movies[tmdbId], params, exclude)) return null;
             return (await hasSubtitles(movie.id, { languages, cache })) ? { tmdbId, movie } : null;
           } catch (err) {
             console.warn(`  could not check movie ${tmdbId}: ${err.message}`);
@@ -138,6 +188,7 @@ async function pickMovies(channel, minutesNeeded) {
       for (const r of results) {
         if (!r || full()) continue;
         picked.push(r);
+        taken.add(r.tmdbId);
         pickedMinutes += slotMinutes(r.movie);
       }
     }
@@ -149,17 +200,28 @@ async function pickMovies(channel, minutesNeeded) {
       console.warn(`- ${channel.name}: skipped (TRAKT_CLIENT_ID / TRAKT_USERNAME not set)`);
       return null;
     }
-    const fresh = shuffle(candidates.filter((id) => !seen.has(id)), rand);
+    const fresh = shuffle(candidates.filter((id) => !seen.has(id) && !taken.has(id)), rand);
     if (!fresh.length) break;
     fresh.forEach((id) => seen.add(id));
     deferred.push(...fresh.filter((id) => recent.has(id)));
     await check(fresh.filter((id) => !recent.has(id)));
   }
   // Still short? Fall back to recently shown movies.
-  await check(deferred);
+  await check(deferred.filter((id) => !taken.has(id)));
 
-  console.log(`  ${channel.name}: picked ${picked.length} movies (checked ${checked} of ${seen.size} candidates)`);
+  const name = label ? `${channel.name}, ${label}` : channel.name;
+  console.log(`  ${name}: picked ${picked.length} movies (checked ${checked} of ${seen.size} candidates)`);
   return picked;
+}
+
+// Rule checks need each movie's facts (genres, keywords, collection) from
+// TMDB. Movies cached before facts were kept are fetched again; if that
+// fails, the checks use what the cached details say.
+async function loadFacts(ids) {
+  const missing = [...new Set(ids)].filter((id) => cache.movies[id]?.movie && !cache.movies[id].facts && /^\d+$/.test(id));
+  for (let i = 0; i < missing.length; i += BATCH * 2) {
+    await Promise.all(missing.slice(i, i + BATCH * 2).map((id) => getMovie(id, { language, cache }).catch(() => null)));
+  }
 }
 
 // Extends a channel's schedule to the end of tomorrow. Returns the schedule,
@@ -171,7 +233,8 @@ async function scheduleChannel(channel) {
     // on air as listed, so it shouldn't count as shown.
     for (const date of Object.keys(history)) if (daysBetween(date, today) <= 0) delete history[date];
   }
-  const schedule = (cache.schedule[channel.id] ?? []).filter((p) => p.end > guideFrom);
+  const planned = (cache.schedule[channel.id] ?? []).filter((p) => p.end > guideFrom);
+  const schedule = await applyRules(channel, planned, history);
 
   // Continue where the schedule ends. After a long break without builds,
   // start again at today's midnight.
@@ -179,7 +242,7 @@ async function scheduleChannel(channel) {
   const minutesNeeded = Math.ceil((horizon - cursor) / MINUTE);
   let added = 0;
   if (minutesNeeded > 0) {
-    const picked = await pickMovies(channel, minutesNeeded);
+    const picked = await planMovies(channel, minutesNeeded);
     if (!picked) return null;
     // Too few movies for the time to fill (e.g. a short Trakt list)? They repeat.
     for (let i = 0; picked.length && cursor < horizon; i++) {
@@ -205,8 +268,55 @@ async function scheduleChannel(channel) {
   return schedule;
 }
 
+// Checks a channel's planned schedule against its current rules, and keeps
+// `history` (edited in place) in step. Returns the schedule to extend:
+// - movies that break the rules come off, past ones too (leaving a gap in
+//   the catch-up guide), and the schedule is planned again from the first
+//   one that is on air or still to come;
+// - if the channel's settings changed since it was planned, it's planned
+//   again from the next movie, so the changes show up right away.
+async function applyRules(channel, planned, history) {
+  const params = channelParams(channel);
+  const ok = (id) => fitsRules(cache.movies[id], params, exclude);
+  await loadFacts([...planned.map((p) => p.id), ...Object.values(history).flat()]);
+
+  const settings = JSON.stringify({ source: channel.source, exclude });
+  // (Schedules from before settings were kept count as changed.)
+  const changed = cache.settings[channel.id] !== settings;
+  cache.settings[channel.id] = settings;
+
+  let cut = changed ? planned.findIndex((p) => p.start > now) : -1;
+  const broken = planned.findIndex((p) => p.end > now && !ok(p.id));
+  if (broken >= 0 && (cut < 0 || broken < cut)) cut = broken;
+  if (cut < 0) cut = planned.length;
+  const schedule = planned.slice(0, cut).filter((p) => ok(p.id));
+
+  // History follows: rule breakers come off every day, and from the first
+  // day planned again it lists what's still on the schedule.
+  const replanFrom = planned[cut] && dateIn(tz, planned[cut].start);
+  for (const [date, ids] of Object.entries(history)) {
+    history[date] =
+      replanFrom && date >= replanFrom
+        ? [...new Set(schedule.filter((p) => dateIn(tz, p.start) === date).map((p) => p.id))]
+        : ids.filter(ok);
+  }
+
+  const gone = planned.slice(0, cut).length - schedule.length;
+  const replanned = planned.length - cut;
+  if (gone || replanned) {
+    const why = changed && cut !== broken ? 'settings changed' : 'rules changed';
+    console.log(`  ${channel.name}: ${why}; ${gone} past movies dropped, ${replanned} planned again`);
+  }
+  return schedule;
+}
+
 console.log(`Building schedules for ${today}${useTmdb ? '' : ' (no TMDB_API_KEY: using Cinemeta)'}`);
-console.log(`Subtitles checked on OpenSubtitles${process.env.SUBDL_API_KEY ? ' and SubDL' : ' only (no SUBDL_API_KEY)'}`);
+const subtitleSources = [
+  'OpenSubtitles',
+  process.env.OPENSUBTITLES_API_KEY && 'OpenSubtitles.com',
+  process.env.SUBDL_API_KEY && 'SubDL',
+].filter(Boolean);
+console.log(`Subtitles checked on ${subtitleSources.join(', ')}`);
 const lineups = [];
 for (const channel of config.channels) {
   const schedule = await scheduleChannel(channel);

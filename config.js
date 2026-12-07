@@ -1,15 +1,77 @@
 // Edit this file to change the channels. Secrets (API keys, Trakt username)
 // come from environment variables — see .env.example.
+//
+// After a channel's settings change, the next build plans it again from the
+// next movie on, and movies that break its rules come off the guide (past
+// ones too), so changes show up right away.
 
 // TMDB keywords for superhero movies ("superhero", "superhero team", Marvel's
-// MCU and DC's DCEU), left out of the TMDB channels with `without_keywords`.
-// Animated movies (genre 16) are left out too, with `without_genres`.
+// MCU and DC's DCEU), left out of the movie channels with `without_keywords`.
 const NO_SUPERHEROES = '9715|155030|180547|229266';
+
+// TMDB keywords of overly sexual movies, kept off every channel (see
+// `exclude`). Look up more at https://www.themoviedb.org/search/keyword?query=...
+const SEXUAL = [
+  170827, // sex comedy
+  352329, // sexy comedy
+  302868, // erotic comedy
+  298666, // erotic romance
+  256466, // erotic
+  1664, // eroticism
+  207767, // erotic thriller
+  155477, // softcore
+  281741, // nudity
+  244229, // nude swimming
+  354470, // sex scene
+  267122, // sex
+  172454, // casual sex
+  204207, // sexual relationship
+  11316, // sexual humor
+  375915, // raunchy
+  459, // sexual obsession
+  162804, // sexual awakening
+  189464, // exploring sexuality
+  197758, // female sexuality
+  156777, // teenage sexuality
+  208445, // virginity
+  7476, // older woman seduces younger guy
+  33679, // unprotected sex
+  33451, // masturbation
+  158713, // bdsm
+  1817, // orgy
+  217311, // sex party
+  155262, // threesome
+  9838, // nymphomaniac
+  197505, // nymphomania
+  5906, // sex addiction
+  7344, // porn star
+  183728, // sex tape
+  4378, // striptease
+  155857, // strip tease
+  156260, // stripping
+  14595, // lap dance
+  155740, // sex toy
+  11530, // sexual freedom
+  3190, // menage a trois
+];
+
+// Only movies rated G, PG or PG-13 in the US. Keywords miss many raunchy
+// comedies and steamy dramas; their R rating doesn't.
+const NOT_R_RATED = { certification_country: 'US', certification: 'G|PG|PG-13' };
+
+// The movie channels mix release years: mostly 2010s, some older movies and
+// a few recent ones. `share` is each range's part of a day's movies; if a
+// range runs short (few movies with Albanian subtitles), any year fills in.
+const ERAS = [
+  { name: '2010–2021', share: 0.6, from: '2010-01-01', to: '2021-12-31' },
+  { name: 'before 2010', share: 0.25, to: '2009-12-31' },
+  { name: '2022 and newer', share: 0.15, from: '2022-01-01' },
+];
 
 export default {
   addon: {
     id: 'community.cabletv',
-    version: '1.2.0',
+    version: '1.3.0',
     name: 'Cable TV',
     description: 'Daily movie channels, only titles with Albanian subtitles.',
   },
@@ -23,6 +85,20 @@ export default {
   // A movie is only listed if OpenSubtitles has subtitles in one of these
   // languages (ISO 639-2 codes; Albanian is "alb" / "sqi").
   subtitleLanguages: ['alb', 'sqi'],
+
+  // Never shown on any channel, Favorites included.
+  exclude: {
+    // TMDB collections (whole series), from https://www.themoviedb.org/collection/<id>.
+    collections: [
+      8945, // Mad Max (Mad Max 1–3, Fury Road, Furiosa)
+    ],
+    // TMDB keywords.
+    keywords: SEXUAL,
+    // Single movies, by TMDB id (https://www.themoviedb.org/movie/<id>).
+    movies: [
+      884605, // No Hard Feelings
+    ],
+  },
 
   // Channels play movies back to back, like TV. Each build plans the schedule
   // up to the end of tomorrow, so the guide always shows what's coming.
@@ -42,6 +118,8 @@ export default {
   // filterable by channel. Set archiveDays to 0 to turn it off.
   archive: { name: 'Cable · Previously Shown', archiveDays: 30 },
 
+  // Channel numbers in the Nuvio Cable app follow this order, so new
+  // channels go at the end.
   channels: [
     {
       id: 'favorites',
@@ -54,8 +132,11 @@ export default {
       name: 'Cable · Action',
       source: {
         type: 'tmdb',
-        pages: 30, // how deep into the popularity ranking to pick from
-        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_genres: '16', without_keywords: NO_SUPERHEROES },
+        // How deep into the popularity ranking (per era) to pick from. Action
+        // goes deepest (with fewer votes needed), for the most variety.
+        pages: 60,
+        params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 200, without_genres: '16', without_keywords: NO_SUPERHEROES },
+        eras: ERAS,
       },
     },
     {
@@ -64,7 +145,16 @@ export default {
       source: {
         type: 'tmdb',
         pages: 30,
-        params: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_genres: '16', without_keywords: NO_SUPERHEROES },
+        // No romantic comedies (those are on Drama), and nothing R-rated.
+        params: {
+          with_genres: '35',
+          sort_by: 'popularity.desc',
+          'vote_count.gte': 300,
+          without_genres: '16|10749',
+          without_keywords: NO_SUPERHEROES,
+          ...NOT_R_RATED,
+        },
+        eras: ERAS,
       },
     },
     {
@@ -74,6 +164,7 @@ export default {
         type: 'tmdb',
         pages: 30,
         params: { with_genres: '53', sort_by: 'popularity.desc', 'vote_count.gte': 300, without_genres: '16', without_keywords: NO_SUPERHEROES },
+        eras: ERAS,
       },
     },
     {
@@ -92,7 +183,47 @@ export default {
           without_genres: '16|10751',
           without_keywords: NO_SUPERHEROES,
           sort_by: 'vote_count.desc',
-          'vote_count.gte': 200,
+          'vote_count.gte': 50, // low, to get every movie they made
+        },
+        eras: ERAS,
+      },
+    },
+    {
+      id: 'drama',
+      name: 'Cable · Drama',
+      source: {
+        type: 'tmdb',
+        pages: 30,
+        // Emotional movies: romance, romantic comedies, family and life
+        // stories. No action, crime, thrillers, mysteries, horror, war,
+        // sci-fi or westerns, no animation, and nothing R-rated.
+        params: {
+          with_genres: '18|10749',
+          without_genres: '28|80|53|9648|27|10752|878|37|16|99|10770',
+          sort_by: 'popularity.desc',
+          'vote_count.gte': 300,
+          ...NOT_R_RATED,
+        },
+        eras: ERAS,
+      },
+    },
+    {
+      id: 'animation',
+      name: 'Cable · Animation',
+      source: {
+        type: 'tmdb',
+        pages: 20,
+        // Classic family animation from before 2010 (Shrek, Ice Age, Toy
+        // Story, The Lion King...): Western studios only (no anime), no
+        // shorts or TV specials.
+        params: {
+          with_genres: '16,10751',
+          without_genres: '10770',
+          'primary_release_date.lte': '2009-12-31',
+          with_original_language: 'en|fr|de|it|es',
+          'with_runtime.gte': 60,
+          sort_by: 'popularity.desc',
+          'vote_count.gte': 100,
         },
       },
     },

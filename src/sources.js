@@ -41,21 +41,63 @@ const GENRES = {
   9648: 'Mystery', 10749: 'Romance', 878: 'Science Fiction', 10770: 'TV Movie', 53: 'Thriller',
   10752: 'War', 37: 'Western',
 };
+const GENRE_IDS = Object.fromEntries(Object.entries(GENRES).map(([id, name]) => [name, Number(id)]));
+
+// "28,12" or "28|12" -> [28, 12].
+const idList = (value) => String(value ?? '').split(/[,|]/).filter(Boolean).map(Number);
+
+// What a cache entry from before facts were kept (or from Cinemeta) tells:
+// genres by English name (config.language 'en-*') and the release year.
+function factsFromMeta(movie) {
+  const year = String(movie.releaseInfo ?? '').match(/\d{4}/)?.[0];
+  return {
+    genres: (movie.genres ?? []).map((g) => GENRE_IDS[g === 'Sci-Fi' ? 'Science Fiction' : g]).filter(Boolean),
+    released: year ? `${year}-07-01` : null,
+  };
+}
+
+// Whether a cached movie passes a channel's TMDB discover filters and the
+// config's exclusions. Every build checks the whole schedule again, so movies
+// planned before a rule was added come off it. Filters the cache can't check
+// (with_cast, vote counts) count as passed, and so do unknown facts.
+export function fitsRules(hit, params = {}, exclude = {}) {
+  if (!hit?.movie) return false;
+  const facts = hit.facts ?? factsFromMeta(hit.movie);
+  const genres = facts.genres ?? [];
+
+  if (facts.id && exclude.movies?.includes(facts.id)) return false;
+  if (facts.collection && exclude.collections?.includes(facts.collection)) return false;
+  // "28,12" = all of them, "28|12" = any of them.
+  const wanted = idList(params.with_genres);
+  if (wanted.length) {
+    const any = String(params.with_genres).includes('|');
+    if (!(any ? wanted.some((g) => genres.includes(g)) : wanted.every((g) => genres.includes(g)))) return false;
+  }
+  if (idList(params.without_genres).some((g) => genres.includes(g))) return false;
+  if (facts.keywords && idList(params.without_keywords).some((k) => facts.keywords.includes(k))) return false;
+  if (facts.released) {
+    const { 'primary_release_date.gte': from, 'primary_release_date.lte': to } = params;
+    if ((from && facts.released < from) || (to && facts.released > to)) return false;
+  }
+  if (facts.language && params.with_original_language) {
+    if (!String(params.with_original_language).split(/[,|]/).includes(facts.language)) return false;
+  }
+  if (facts.runtime && facts.runtime < Number(params['with_runtime.gte'] ?? 0)) return false;
+  // Age ratings ("G|PG|PG-13") in `certification_country`: like on TMDB, a
+  // movie without a rating there doesn't pass.
+  if (params.certification && facts.certifications) {
+    const allowed = String(params.certification).split('|');
+    const rated = facts.certifications[params.certification_country] ?? [];
+    if (!rated.some((c) => allowed.includes(c))) return false;
+  }
+  return true;
+}
 
 // Fallback candidates for a discover-based channel when TMDB is down: cached
-// movies matching the channel's `with_genres` ("28,12" = all of, "28|12" =
-// any of). Only works for English genre names (config.language 'en-*').
-export function cachedCandidates(source, cache) {
-  const spec = String(source.params?.with_genres ?? '');
-  const any = spec.includes('|');
-  const wanted = spec.split(/[,|]/).filter(Boolean).map((id) => GENRES[id]).filter(Boolean);
+// movies that pass the channel's filters.
+export function cachedCandidates(params, exclude, cache) {
   return Object.entries(cache.movies)
-    .filter(([, hit]) => {
-      if (!hit.movie) return false;
-      if (!wanted.length) return true;
-      const genres = (hit.movie.genres ?? []).map((g) => (g === 'Sci-Fi' ? 'Science Fiction' : g));
-      return any ? wanted.some((g) => genres.includes(g)) : wanted.every((g) => genres.includes(g));
-    })
+    .filter(([, hit]) => fitsRules(hit, params, exclude))
     .map(([id]) => (/^\d+$/.test(id) ? Number(id) : id));
 }
 
@@ -74,18 +116,24 @@ export async function tmdbCandidates(source, { language, rand, used, count = 8 }
       tmdbRequest('/discover/movie', { include_adult: 'false', language, ...source.params, page }),
     ),
   );
+  // Narrow filters have fewer pages than `source.pages`: don't ask for the rest.
+  const lastPage = Math.min(...results.map((r) => r.total_pages ?? Infinity));
+  for (let p = lastPage + 1; p <= source.pages; p++) used.add(p);
   return [...new Set(results.flatMap((r) => r.results.map((m) => m.id)))];
 }
 
-// Full movie details (poster, IMDb id, ...), cached for 30 days.
+// Full movie details (poster, IMDb id, ...), cached for 30 days, with the
+// facts `fitsRules` checks (genres, keywords, collection, ...).
 export async function getMovie(tmdbId, { language, cache }) {
   const hit = cache.movies[tmdbId];
-  if (hit && Date.now() - hit.fetched < 30 * DAY) return hit.movie;
-  if (String(tmdbId).startsWith('tt')) return cinemetaMovie(tmdbId, { cache });
+  const isImdb = String(tmdbId).startsWith('tt');
+  // Entries cached before facts were kept are fetched again.
+  if (hit && Date.now() - hit.fetched < 30 * DAY && (hit.facts || !hit.movie || isImdb)) return hit.movie;
+  if (isImdb) return cinemetaMovie(tmdbId, { cache });
 
   let m;
   try {
-    m = await tmdbRequest(`/movie/${tmdbId}`, { language, append_to_response: 'external_ids' });
+    m = await tmdbRequest(`/movie/${tmdbId}`, { language, append_to_response: 'external_ids,keywords,release_dates' });
   } catch (err) {
     if (hit) return hit.movie; // stale beats nothing
     throw err;
@@ -103,7 +151,22 @@ export async function getMovie(tmdbId, { language, cache }) {
     genres: m.genres?.map((g) => g.name),
     runtime: m.runtime ? `${m.runtime} min` : undefined,
   };
-  cache.movies[tmdbId] = { fetched: Date.now(), movie: movie || null };
+  const facts = {
+    id: m.id,
+    genres: (m.genres ?? []).map((g) => g.id),
+    keywords: (m.keywords?.keywords ?? []).map((k) => k.id),
+    collection: m.belongs_to_collection?.id ?? null,
+    released: m.release_date || null,
+    language: m.original_language || null,
+    runtime: m.runtime || null,
+    // Country -> its age ratings for the movie, e.g. { US: ['PG-13'] }.
+    certifications: Object.fromEntries(
+      (m.release_dates?.results ?? [])
+        .map((r) => [r.iso_3166_1, [...new Set(r.release_dates.map((d) => d.certification).filter(Boolean))]])
+        .filter(([, certs]) => certs.length),
+    ),
+  };
+  cache.movies[tmdbId] = { fetched: Date.now(), movie: movie || null, facts };
   return movie || null;
 }
 
@@ -252,13 +315,20 @@ export async function traktCandidates({ imdb = false } = {}) {
 // ---------- Subtitles ----------
 
 // Whether a movie has subtitles in one of `languages` (ISO 639-2 codes): on
-// OpenSubtitles, through the same Stremio addon Nuvio uses, or else on SubDL
-// when SUBDL_API_KEY is set. Each source's answer is cached on its own:
+// OpenSubtitles, through the same Stremio addon Nuvio uses; or else on
+// OpenSubtitles.com's own API when OPENSUBTITLES_API_KEY is set; or else on
+// SubDL when SUBDL_API_KEY is set. Each source's answer is cached on its own:
 // positive results for 60 days, negative ones for 14 (subtitles get added
 // over time).
 export async function hasSubtitles(imdbId, { languages, cache }) {
   const langs = languages.join(',');
   if (await cachedCheck(cache, `${imdbId}:${langs}`, () => openSubtitlesHas(imdbId, languages))) return true;
+  if (
+    process.env.OPENSUBTITLES_API_KEY &&
+    (await cachedCheck(cache, `oscom:${imdbId}:${langs}`, () => openSubtitlesComHas(imdbId, languages)))
+  ) {
+    return true;
+  }
   if (!process.env.SUBDL_API_KEY) return false;
   return cachedCheck(cache, `subdl:${imdbId}:${langs}`, () => subdlHas(imdbId, languages));
 }
@@ -317,5 +387,38 @@ async function subdlHas(imdbId, languages) {
     }
   });
   subdlQueue = ask.then(() => new Promise((r) => setTimeout(r, SUBDL_GAP_MS)));
+  return ask;
+}
+
+// OpenSubtitles.com's own API lists many more Albanian subtitles than the
+// Stremio OpenSubtitles addon. Searching is free; the Nuvio Cable app downloads
+// them with its own account (CableOpenSubtitles). Machine translations don't
+// count, as the app doesn't use them either. Its language codes for ours:
+const OSCOM_LANGUAGES = { alb: 'sq', sqi: 'sq', eng: 'en', ita: 'it' };
+// The API allows 5 requests a second.
+const OSCOM_GAP_MS = 300;
+let oscomQueue = Promise.resolve();
+// Set once OpenSubtitles.com looks down: the rest of the build skips it.
+let oscomDown = null;
+
+async function openSubtitlesComHas(imdbId, languages) {
+  const codes = [...new Set(languages.map((l) => OSCOM_LANGUAGES[l]).filter(Boolean))].sort();
+  const number = Number(String(imdbId).replace(/^tt/, ''));
+  if (!codes.length || !number || oscomDown) return null;
+  // Parameters in alphabetical order, as the API asks.
+  const url = `https://api.opensubtitles.com/api/v1/subtitles?imdb_id=${number}&languages=${codes.join(',')}`;
+  const headers = { 'api-key': process.env.OPENSUBTITLES_API_KEY, 'user-agent': 'NuvioCable v1.0' };
+  const ask = oscomQueue.then(async () => {
+    if (oscomDown) return null;
+    try {
+      const { data } = await fetchJson(url, { headers, retries: 4 });
+      return (data.data || []).some((s) => !s.attributes?.ai_translated && !s.attributes?.machine_translated);
+    } catch (err) {
+      oscomDown = err.message;
+      console.warn(`  OpenSubtitles.com unavailable, skipping it for the rest of this build: ${err.message}`);
+      return null;
+    }
+  });
+  oscomQueue = ask.then(() => new Promise((r) => setTimeout(r, OSCOM_GAP_MS)));
   return ask;
 }

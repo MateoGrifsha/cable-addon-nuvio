@@ -1,18 +1,25 @@
 # Cable TV for Nuvio
 
 A Stremio-compatible addon that adds TV-style movie channels to Nuvio's home screen:
-**Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller** and **Stars** (action movies
-with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel and Jason Statham).
+**Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller**, **Stars** (action movies
+with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel and Jason Statham),
+**Drama** (romance, romantic comedies and emotional family movies) and **Animation** (classic family
+animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...).
 
 - Channels play movies back to back on a fixed schedule, like TV. Each daily build (just after
-  midnight, Albania time) plans the schedule up to the end of tomorrow; times never change once
-  they're planned.
+  midnight, Albania time) plans the schedule up to the end of tomorrow; times don't change once
+  they're planned, unless you change the channel in `config.js` (see below).
 - A **TV guide** (`guide.json`) lists every channel's schedule from the last 7 days to the end of
   tomorrow. The Nuvio Cable app uses it to tune into whatever is on, and for catch-up.
 - Each channel's row on Nuvio's home screen shows today's movies in airing order, with their times.
-- Only movies with **Albanian subtitles** are included: on OpenSubtitles, or on SubDL when a
-  `SUBDL_API_KEY` secret is set. Install a SubDL subtitle addon in Nuvio too, so those subtitles show.
-- No superhero or animated movies on the TMDB channels (Action, Comedy, Thriller, Stars).
+- Only movies with **Albanian subtitles** are included: on OpenSubtitles; on OpenSubtitles.com's own
+  API when an `OPENSUBTITLES_API_KEY` secret is set (the Nuvio Cable app downloads those itself); or on
+  SubDL when a `SUBDL_API_KEY` secret is set (install a SubDL subtitle addon in Nuvio too).
+- Action, Comedy, Thriller, Stars and Drama mix release years: 60% from 2010–2021, 25% from before
+  2010 and 15% from 2022 on. No superhero or animated movies on them, no romantic comedies on
+  Comedy (they're on Drama), and nothing rated R in the US on Comedy and Drama.
+- Never on any channel: overly sexual movies (by TMDB keywords such as "sex comedy" or "erotic
+  thriller"), the Mad Max series, and single movies you block (`exclude` in `config.js`).
 - Movies shown on a channel aren't repeated there for 7 days (if there are enough others).
 - A **Previously Shown** row lists everything from the last 30 days' lineups, newest first.
   Each movie says where and when it was on (e.g. "Shown on Action · 2 Dec"), and you can
@@ -78,7 +85,15 @@ Genre ids: Action 28, Adventure 12, Animation 16, Comedy 35, Crime 80, Drama 18,
 Fantasy 14, Horror 27, Romance 10749, Sci-Fi 878, Thriller 53, War 10752.
 
 Albanian subtitles are rare (about 1 in 6 popular movies has them), so very narrow channels may
-end up with fewer than 20 movies.
+end up with fewer than 20 movies. Animation has about 55, so its movies come back every few days.
+
+To keep a movie or a whole series off every channel, add its TMDB id to `exclude.movies` or
+`exclude.collections` (the number in its themoviedb.org address); for a kind of movie, add a TMDB
+keyword id to `exclude.keywords`.
+
+When you change a channel, the next build (pushing to GitHub starts one) plans it again from the
+next movie on, and takes movies that break its new rules out of the guide and Previously Shown,
+past days included.
 
 ## Files
 
