@@ -127,9 +127,17 @@ export async function tmdbCandidates(source, { language, rand, used, count = 8 }
 export async function getMovie(tmdbId, { language, cache }) {
   const hit = cache.movies[tmdbId];
   const isImdb = String(tmdbId).startsWith('tt');
+  const fresh = hit && Date.now() - hit.fetched < 30 * DAY;
+  if (isImdb) {
+    const movie = fresh ? hit.movie : await cinemetaMovie(tmdbId, { cache });
+    // Movies from Cinemeta (keyed by IMDb id) get their facts from TMDB when
+    // there's a key, so the channel rules can check them like the others.
+    const entry = cache.movies[tmdbId];
+    if (movie && entry && !entry.facts && process.env.TMDB_API_KEY) await addTmdbFacts(tmdbId, entry, { language, cache });
+    return movie;
+  }
   // Entries cached before facts were kept are fetched again.
-  if (hit && Date.now() - hit.fetched < 30 * DAY && (hit.facts || !hit.movie || isImdb)) return hit.movie;
-  if (isImdb) return cinemetaMovie(tmdbId, { cache });
+  if (fresh && (hit.facts || !hit.movie)) return hit.movie;
 
   let m;
   try {
@@ -168,6 +176,21 @@ export async function getMovie(tmdbId, { language, cache }) {
   };
   cache.movies[tmdbId] = { fetched: Date.now(), movie: movie || null, facts };
   return movie || null;
+}
+
+// Copies the facts of a movie's TMDB entry onto its entry cached under an
+// IMDb id. If TMDB doesn't know the movie or is down, the entry stays without
+// facts (the rules then check what its details say) and the next build tries again.
+async function addTmdbFacts(imdbId, entry, { language, cache }) {
+  try {
+    const found = await tmdbRequest(`/find/${imdbId}`, { external_source: 'imdb_id' });
+    const tmdbId = found.movie_results?.[0]?.id;
+    if (!tmdbId) return;
+    await getMovie(tmdbId, { language, cache });
+    if (cache.movies[tmdbId]?.facts) entry.facts = cache.movies[tmdbId].facts;
+  } catch {
+    // Try again next build.
+  }
 }
 
 // Title logo and extra backdrops for the TV guide, from TMDB, cached for 30

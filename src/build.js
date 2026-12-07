@@ -215,10 +215,13 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
 }
 
 // Rule checks need each movie's facts (genres, keywords, collection) from
-// TMDB. Movies cached before facts were kept are fetched again; if that
-// fails, the checks use what the cached details say.
+// TMDB. Movies cached before facts were kept are fetched again, and so are
+// movies from Cinemeta (keyed by IMDb id); if that fails, the checks use
+// what the cached details say.
 async function loadFacts(ids) {
-  const missing = [...new Set(ids)].filter((id) => cache.movies[id]?.movie && !cache.movies[id].facts && /^\d+$/.test(id));
+  const missing = [...new Set(ids)].filter(
+    (id) => cache.movies[id]?.movie && !cache.movies[id].facts && /^(tt)?\d+$/.test(id),
+  );
   for (let i = 0; i < missing.length; i += BATCH * 2) {
     await Promise.all(missing.slice(i, i + BATCH * 2).map((id) => getMovie(id, { language, cache }).catch(() => null)));
   }
