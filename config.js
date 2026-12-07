@@ -94,12 +94,37 @@ export default {
     // TMDB collections (whole series), from https://www.themoviedb.org/collection/<id>.
     collections: [
       8945, // Mad Max (Mad Max 1–3, Fury Road, Furiosa)
+      131635, // The Hunger Games
+      63043, // Tron
+      1709, // Planet of the Apes (1968-1973)
+      173710, // Planet of the Apes (Rise, Dawn, War, Kingdom)
+      121938, // The Hobbit
+      119, // The Lord of the Rings
+      192492, // Jack Ryan (Tom Clancy)
+      2980, // Ghostbusters
+      934765, // Rebel Moon
     ],
     // TMDB keywords.
     keywords: SEXUAL,
     // Single movies, by TMDB id (https://www.themoviedb.org/movie/<id>).
     movies: [
       884605, // No Hard Feelings
+      869, // Planet of the Apes (2001)
+      1317288, // Marty Supreme
+      724495, // The Woman King
+      701387, // Bugonia
+      604, // The Matrix Reloaded (the first Matrix stays)
+      605, // The Matrix Revolutions
+      624860, // The Matrix Resurrections
+      55931, // The Animatrix
+      839033, // The Lord of the Rings: The War of the Rohirrim
+      787699, // Wonka
+      4614, // The Sum of All Fears (Tom Clancy)
+      137094, // Jack Ryan: Shadow Recruit (Tom Clancy)
+      567189, // Tom Clancy's Without Remorse
+      1380291, // Tom Clancy's Jack Ryan: Ghost War
+      43074, // Ghostbusters (2016)
+      501979, // Bill & Ted Face the Music
     ],
   },
 
@@ -114,8 +139,11 @@ export default {
   // How many past days the TV guide (guide.json) keeps for catch-up.
   guideDays: 7,
 
-  // Try not to repeat a movie on the same channel within this many days.
-  avoidRepeatsDays: 7,
+  // Try not to repeat a movie on the same channel within this many days, or on
+  // two different channels within this many days of each other. A channel short
+  // of movies repeats the ones it showed longest ago first.
+  avoidRepeatsDays: 14,
+  avoidRepeatsAcrossChannelsDays: 3,
 
   // "Previously Shown" row: movies from past lineups, newest first,
   // filterable by channel. Set archiveDays to 0 to turn it off.
@@ -127,8 +155,9 @@ export default {
     {
       id: 'favorites',
       name: 'Cable · Favorites',
-      // Uses TRAKT_USERNAME and TRAKT_LIST from the environment.
-      source: { type: 'trakt' },
+      // Uses TRAKT_USERNAME and TRAKT_LIST from the environment. When the list
+      // can't fill a day, the other channels' hand-picked movies fill the rest.
+      source: { type: 'trakt', fill: 'picks' },
     },
     {
       id: 'action',
@@ -140,6 +169,20 @@ export default {
         pages: 60,
         params: { with_genres: '28', sort_by: 'popularity.desc', 'vote_count.gte': 200, without_genres: '16', without_keywords: NO_SUPERHEROES },
         eras: ERAS,
+        picks: {
+          share: 0.25,
+          collections: [
+            556, // Spider-Man (Tobey Maguire, 2002-2007)
+            84, // Indiana Jones
+          ],
+          movies: [
+            // James Bond: Pierce Brosnan and Daniel Craig
+            710, 714, 36643, 36669, // GoldenEye, Tomorrow Never Dies, The World Is Not Enough, Die Another Day
+            36557, 10764, 37724, 206647, 370172, // Casino Royale, Quantum of Solace, Skyfall, Spectre, No Time to Die
+            9334, // The Scorpion King
+            857, // Saving Private Ryan (Tom Hanks)
+          ],
+        },
       },
     },
     {
@@ -158,6 +201,20 @@ export default {
           ...NOT_R_RATED,
         },
         eras: ERAS,
+        // Hand-picked comedies still need a G, PG or PG-13 rating here.
+        picks: {
+          share: 0.3,
+          collections: [
+            96665, // Dumb and Dumber
+          ],
+          movies: [
+            854, 37165, // The Mask, The Truman Show
+            9614, 11017, 10663, 9032, 1824, 9339, 38365, 2022, 9506, 9291, 50546, // Adam Sandler: Happy Gilmore, Billy Madison, The Waterboy, Big Daddy, 50 First Dates, Click, Grown Ups, Mr. Deeds, Anger Management, The Longest Yard, Just Go with It
+            9398, 9384, 9472, 116741, 1597, 1593, // Owen Wilson, Vince Vaughn: Zoolander, Starsky & Hutch, DodgeBall, The Internship, Meet the Parents, Night at the Museum
+            788, 8844, 9574, 9530, 879, // Robin Williams: Mrs. Doubtfire, Jumanji, Flubber, RV, Hook
+            2280, 8488, // Big (Tom Hanks), Hitch (Will Smith)
+          ],
+        },
       },
     },
     {
@@ -175,13 +232,14 @@ export default {
       name: 'Cable · Stars',
       source: {
         type: 'tmdb',
-        pages: 15,
+        pages: 30,
         // Action, thriller and crime movies with Denzel Washington, Jean-Claude
-        // Van Damme, Steven Seagal, Tom Cruise (Mission: Impossible), Liam Neeson
-        // (Taken), Vin Diesel and Jason Statham (Fast & Furious). No animation
-        // or family movies (voice roles, Pink Panther).
+        // Van Damme, Steven Seagal, Tom Cruise, Liam Neeson, Vin Diesel, Jason
+        // Statham, Will Smith, Jackie Chan, Nicolas Cage and Sylvester Stallone.
+        // No animation or family movies (voice roles, Pink Panther); the
+        // hand-picked ones below come on top.
         params: {
-          with_cast: '5292|15111|23880|500|3896|12835|976',
+          with_cast: '5292|15111|23880|500|3896|12835|976|2888|18897|2963|16483',
           with_genres: '28|53|80',
           without_genres: '16|10751',
           without_keywords: NO_SUPERHEROES,
@@ -189,6 +247,31 @@ export default {
           'vote_count.gte': 50, // low, to get every movie they made
         },
         eras: ERAS,
+        picks: {
+          share: 0.35,
+          collections: [
+            87359, // Mission: Impossible
+            531330, // Top Gun, Top Gun: Maverick
+            90863, // Rush Hour 1-3
+            90306, // Ghost Rider 1-2
+            2794, // Riddick (Pitch Black, The Chronicles of Riddick, Riddick)
+            1575, // Rocky
+            5039, // Rambo
+            126125, // The Expendables
+            86055, // Men in Black
+            14890, // Bad Boys
+            52984, // National Treasure
+          ],
+          movies: [
+            10483, // Death Race (Jason Statham)
+            7451, 47971, 10022, 9381, 274854, // Vin Diesel: xXx, xXx: Return of Xander Cage, The Pacifier, Babylon A.D., The Last Witch Hunter
+            75780, 137113, 180, 1538, 616, 37834, 2119, 74, // Tom Cruise: Jack Reacher, Edge of Tomorrow, Minority Report, Collateral, The Last Samurai, Knight and Day, Days of Thunder, War of the Worlds
+            602, 6479, 2048, 8960, 9798, // Will Smith: Independence Day, I Am Legend, I Robot, Hancock, Enemy of the State
+            9056, 33542, 8584, 6038, 8697, 11134, 12207, 38575, // Jackie Chan: Police Story, Rumble in the Bronx, Shanghai Noon/Knights, Who Am I?, Supercop, Drunken Master II, The Karate Kid
+            9802, 754, 1701, 9679, 1738, 13811, 12100, 27022, // Nicolas Cage: The Rock, Face/Off, Con Air, Gone in Sixty Seconds, Next, Knowing, Windtalkers, The Sorcerer's Apprentice
+            9350, 9739, 9874, 9618, 11228, 107846, // Stallone: Cliffhanger, Demolition Man, Cobra, Tango & Cash, Daylight, Escape Plan
+          ],
+        },
       },
     },
     {
@@ -208,6 +291,15 @@ export default {
           ...NOT_R_RATED,
         },
         eras: ERAS,
+        // Hand-picked ones still need a G, PG or PG-13 rating here.
+        picks: {
+          share: 0.25,
+          movies: [
+            13, 8358, 594, 640, 858, 9489, 568, // Tom Hanks: Forrest Gump, Cast Away, The Terminal, Catch Me If You Can, Sleepless in Seattle, You've Got Mail, Apollo 13
+            207, 10312, 2277, // Robin Williams: Dead Poets Society, Patch Adams, Bicentennial Man
+            1402, 14306, // The Pursuit of Happyness (Will Smith), Marley & Me (Owen Wilson)
+          ],
+        },
       },
     },
     {

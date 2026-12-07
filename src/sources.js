@@ -94,6 +94,25 @@ export function fitsRules(hit, params = {}, exclude = {}) {
   return true;
 }
 
+// The released films of a TMDB collection (a series, such as Indiana Jones), for
+// hand-picked movies (`picks` in config.js). Cached for 30 days.
+export async function collectionParts(collectionId, { cache }) {
+  cache.collections ??= {};
+  const hit = cache.collections[collectionId];
+  if (hit && Date.now() - hit.fetched < 30 * DAY) return hit.ids;
+  try {
+    const data = await tmdbRequest(`/collection/${collectionId}`);
+    const today = new Date().toISOString().slice(0, 10);
+    const ids = (data.parts ?? []).filter((p) => p.release_date && p.release_date <= today).map((p) => p.id);
+    cache.collections[collectionId] = { fetched: Date.now(), ids };
+    return ids;
+  } catch (err) {
+    if (hit) return hit.ids; // stale beats nothing
+    console.warn(`  could not look up collection ${collectionId}: ${err.message}`);
+    return [];
+  }
+}
+
 // Fallback candidates for a discover-based channel when TMDB is down: cached
 // movies that pass the channel's filters.
 export function cachedCandidates(params, exclude, cache) {

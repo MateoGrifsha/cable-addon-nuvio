@@ -2,7 +2,8 @@
 
 A Stremio-compatible addon that adds TV-style movie channels to Nuvio's home screen:
 **Favorites** (from your Trakt list), **Action**, **Comedy**, **Thriller**, **Stars** (action movies
-with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel and Jason Statham),
+with Denzel Washington, Van Damme, Seagal, Tom Cruise, Liam Neeson, Vin Diesel, Jason Statham,
+Will Smith, Jackie Chan, Nicolas Cage and Sylvester Stallone),
 **Drama** (romance, romantic comedies and emotional family movies), **Animation** (classic family
 animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...) and **Filma Shqiptarë**
 (classic Albanian films that play from YouTube).
@@ -20,8 +21,15 @@ animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...) and **F
   2010 and 15% from 2022 on. No superhero or animated movies on them, no romantic comedies on
   Comedy (they're on Drama), and nothing rated R in the US on Comedy and Drama.
 - Never on any channel: overly sexual movies (by TMDB keywords such as "sex comedy" or "erotic
-  thriller"), the Mad Max series, and single movies you block (`exclude` in `config.js`).
-- Movies shown on a channel aren't repeated there for 7 days (if there are enough others).
+  thriller"), the Mad Max series, and series and single movies you block (`exclude` in `config.js`:
+  The Hunger Games, Tron, Planet of the Apes, The Hobbit, The Lord of the Rings, Ghostbusters,
+  Tom Clancy films, the Matrix sequels and more).
+- Hand-picked movies (`picks` in `config.js`) make up part of each day on Action (Spider-Man, Bond,
+  Indiana Jones...), Stars (Mission: Impossible, Top Gun, Rush Hour, Rocky, Rambo...), Comedy (Jim
+  Carrey, Adam Sandler, Robin Williams...) and Drama (Tom Hanks...). They skip the channel's genre and
+  year filters, but still need Albanian subtitles and pass the exclusions and age ratings above.
+- Movies aren't repeated on a channel for 14 days, or on two channels within 3 days of each other
+  (if there are enough others); a channel short of movies repeats those shown longest ago first.
 - A **Previously Shown** row lists everything from the last 30 days' lineups, newest first.
   Each movie says where and when it was on (e.g. "Shown on Action · 2 Dec"), and you can
   filter the row by channel in Nuvio's Discover/See All view. It starts filling the day after
@@ -99,6 +107,9 @@ Fantasy 14, Horror 27, Romance 10749, Sci-Fi 878, Thriller 53, War 10752.
 
 Albanian subtitles are rare (about 1 in 6 popular movies has them), so very narrow channels may
 end up with fewer than 20 movies. Animation has about 55, so its movies come back every few days.
+
+To show a movie or series more often on a channel, add its TMDB id to that channel's `picks.movies`
+or `picks.collections`; `picks.share` is how much of each day they may fill.
 
 To keep a movie or a whole series off every channel, add its TMDB id to `exclude.movies` or
 `exclude.collections` (the number in its themoviedb.org address); for a kind of movie, add a TMDB

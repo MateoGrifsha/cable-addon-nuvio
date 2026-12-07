@@ -15,7 +15,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import config from '../config.js';
 import {
-  cachedCandidates, cinemetaCandidates, fitsRules, getImages, getMovie, hasSubtitles, isYoutubeId, tmdbCandidates,
+  cachedCandidates, cinemetaCandidates, collectionParts, fitsRules, getImages, getMovie, hasSubtitles, isYoutubeId, tmdbCandidates,
   traktCandidates, videoBrightness, YOUTUBE_PREFIX, youtubeCandidates,
 } from './sources.js';
 import { addDays, dateIn, daysBetween, loadDotEnv, midnightIn, seededRandom, shuffle, todayIn } from './util.js';
@@ -125,18 +125,39 @@ async function youtubeList(channel) {
   return youtubeLists[channel.id];
 }
 
-// Picks movies for a channel until they fill `minutesNeeded` minutes. With
-// `eras`, each era fills its share of the time, and if one runs short of
+// Picks movies for a channel until they fill `minutesNeeded` minutes. Its
+// hand-picked movies (`picks`) come first, up to their share of the time. With
+// `eras`, each era fills its share of the rest, and if one runs short of
 // movies, movies from any year make up the rest. Returns [{ tmdbId, movie }]
 // in a random order, or null if the channel can't be built.
 async function planMovies(channel, minutesNeeded) {
-  const eras = channel.source.eras ?? [];
-  if (!eras.length) return pickMovies(channel, channelParams(channel), minutesNeeded);
-
   const taken = new Set();
   const picked = [];
+  const picks = await pickIds(channel);
+  if (picks.length) {
+    const minutes = Math.ceil(minutesNeeded * (channel.source.picks.share ?? 0.25));
+    const got = await pickMovies(channel, pickParams(channel), minutes, { taken, label: 'hand-picked', seed: 'picks', ids: picks });
+    picked.push(...(got ?? []));
+  }
+  const rest = Math.max(0, minutesNeeded - sumMinutes(picked));
+
+  const eras = channel.source.eras ?? [];
+  if (!eras.length) {
+    const got = await pickMovies(channel, channelParams(channel), rest, { taken });
+    if (!got) return null;
+    // A short list (a Trakt list of a few movies): with `fill: 'picks'`, the
+    // other channels' hand-picked movies fill the rest of the time, instead of
+    // the list's few movies going round all day.
+    const short = rest - sumMinutes(got);
+    if (channel.source.fill === 'picks' && short > 0) {
+      const all = [...new Set((await Promise.all(config.channels.map(pickIds))).flat())];
+      const more = await pickMovies(channel, pickParams(channel), short, { taken, label: 'hand-picked fill', seed: 'fill', ids: all });
+      picked.push(...(more ?? []));
+    }
+    return picked.length ? shuffle([...picked, ...got], seededRandom(`${today}:${channel.id}:order`)) : got;
+  }
   for (const [i, era] of eras.entries()) {
-    const minutes = Math.ceil(minutesNeeded * era.share);
+    const minutes = Math.ceil(rest * era.share);
     const got = await pickMovies(channel, channelParams(channel, eraParams(era)), minutes, { taken, label: era.name, seed: i });
     if (!got) return null;
     picked.push(...got);
@@ -149,13 +170,14 @@ async function planMovies(channel, minutesNeeded) {
 }
 
 // Picks movies passing `params` until they fill `minutesNeeded` minutes,
-// leaving out (and adding to) `taken`. Returns [{ tmdbId, movie }], or null
-// if the channel can't be built.
-async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), label, seed } = {}) {
+// leaving out (and adding to) `taken`. With `ids`, from those (hand-picked
+// movies) instead of the channel's source. Returns [{ tmdbId, movie }], or
+// null if the channel can't be built.
+async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), label, seed, ids: fixedIds } = {}) {
   const rand = seededRandom(`${today}:${channel.id}${seed === undefined ? '' : `:${seed}`}`);
-  const { type } = channel.source;
-  // Trakt and YouTube channels get their whole list at once.
-  const isList = type === 'trakt' || type === 'youtube';
+  const type = fixedIds ? 'picks' : channel.source.type;
+  // Trakt and YouTube channels, and hand-picked movies, get their whole list at once.
+  const isList = type === 'trakt' || type === 'youtube' || type === 'picks';
   const source = { ...channel.source, params };
   const usedPages = new Set();
 
@@ -166,6 +188,7 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
   // genres, plus everything this channel showed in the past.
   let usedFallback = false;
   async function nextCandidates() {
+    if (fixedIds) return fixedIds;
     try {
       if (type === 'youtube') {
         if (!process.env.YOUTUBE_API_KEY) return null;
@@ -193,18 +216,11 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
     }
   }
 
-  // Movies on this channel recently, or already scheduled for today and
-  // tomorrow, are only used if nothing else fits.
-  const recent = new Set(
-    Object.entries(history)
-      .filter(([date]) => daysBetween(date, today) <= config.avoidRepeatsDays)
-      .flatMap(([, ids]) => ids),
-  );
-  // Movie id -> the last day it was (or is planned to be) on this channel.
-  const lastShown = {};
-  for (const [date, ids] of Object.entries(history)) {
-    for (const id of ids) if (!(lastShown[id] >= date)) lastShown[id] = date;
-  }
+  // Movies on this channel recently, on another channel in the last few days, or
+  // already planned for today and tomorrow anywhere, are only used if nothing
+  // else fits.
+  const lastShown = recentShows(channel.id);
+  const recent = new Set(lastShown.keys());
 
   const picked = [];
   let pickedMinutes = 0;
@@ -256,12 +272,48 @@ async function pickMovies(channel, params, minutesNeeded, { taken = new Set(), l
   }
   // Still short? Fall back to recently shown movies, those shown longest ago
   // first, so a short list goes round before anything repeats.
-  const oldestFirst = (a, b) => (lastShown[a] ?? '').localeCompare(lastShown[b] ?? '');
+  const oldestFirst = (a, b) => (lastShown.get(a) ?? '').localeCompare(lastShown.get(b) ?? '');
   await check(deferred.filter((id) => !taken.has(id)).sort(oldestFirst));
 
   const name = label ? `${channel.name}, ${label}` : channel.name;
   console.log(`  ${name}: picked ${picked.length} movies (checked ${checked} of ${seen.size} candidates)`);
   return picked;
+}
+
+// When each movie was last on, or is planned to be: on [channelId] within
+// avoidRepeatsDays, on every other channel within avoidRepeatsAcrossChannelsDays
+// (so one movie isn't on two channels the same few days). Movie id -> date.
+function recentShows(channelId) {
+  const last = new Map();
+  for (const [id, days] of Object.entries(cache.history)) {
+    const window = id === channelId ? config.avoidRepeatsDays : (config.avoidRepeatsAcrossChannelsDays ?? 0);
+    for (const [date, ids] of Object.entries(days)) {
+      if (daysBetween(date, today) > window) continue;
+      for (const movie of ids) if (!(last.get(movie) >= date)) last.set(movie, date);
+    }
+  }
+  return last;
+}
+
+// A channel's hand-picked movies (TMDB ids): its `picks.movies`, and the
+// released films of its `picks.collections`.
+async function pickIds(channel) {
+  const picks = channel.source.picks;
+  if (!picks || !useTmdb) return [];
+  const ids = [...(picks.movies ?? [])];
+  for (const id of picks.collections ?? []) ids.push(...(await collectionParts(id, { cache })));
+  return [...new Set(ids)];
+}
+
+// What hand-picked movies must pass: everything in `exclude`, no animation,
+// and the channel's age rating (Comedy, Drama). Not the channel's genres,
+// years or other filters: they were picked by name.
+function pickParams(channel) {
+  const { certification, certification_country } = channel.source.params ?? {};
+  const params = { without_genres: '16' };
+  if (exclude.keywords?.length) params.without_keywords = exclude.keywords.join('|');
+  if (certification) Object.assign(params, { certification, certification_country });
+  return params;
 }
 
 // Rule checks need each movie's facts (genres, keywords, collection) from
@@ -337,7 +389,12 @@ async function applyRules(channel, planned, history) {
   const params = channelParams(channel);
   const listed = channel.source.type === 'youtube' && youtubeLists[channel.id];
   const available = listed ? new Set(listed) : null;
-  const ok = (id) => fitsRules(cache.movies[id], params, exclude) && (!available || available.has(id));
+  // Hand-picked movies pass with the picks' own rules (see pickParams).
+  const picks = new Set(await pickIds(channel));
+  const pickRules = pickParams(channel);
+  const fits = (id) =>
+    fitsRules(cache.movies[id], params, exclude) || (picks.has(id) && fitsRules(cache.movies[id], pickRules, exclude));
+  const ok = (id) => fits(id) && (!available || available.has(id));
   await loadFacts([...planned.map((p) => p.id), ...Object.values(history).flat()]);
 
   const settings = JSON.stringify({ source: channel.source, exclude });
