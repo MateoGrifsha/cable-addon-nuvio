@@ -17,11 +17,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +33,7 @@ jobs:
           key: state-${{ github.run_id }}
           restore-keys: state-
 
-      # ffmpeg measures how dark YouTube films are (GitHub's Ubuntu runners have it).
+      # ffmpeg measures how dark YouTube films are (installed when the runner lacks it).
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - run: node src/build.js
@@ -53,5 +50,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
+
+  # Publishing is its own job, after the build: deploying in the same job right
+  # after the upload sometimes found no artifact yet ("No artifacts named
+  # github-pages"). A failed deploy can then be re-run on its own.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
