@@ -50,6 +50,14 @@ const MAX_ROUNDS = 4;
 // Movies picked for one channel in one build, at most.
 const MAX_PICKS = 60;
 
+// Films darker than this are brightened by the app (CableBrightness.DARK_BELOW
+// there); only used for the build log here. Normal video averages about 80-120.
+const DARK_FILM_BELOW = 55;
+const brightnessOf = (id) => {
+  const videoId = isYoutubeId(id) ? cache.movies[id]?.youtube?.videoId : undefined;
+  return videoId ? (cache.brightness?.[videoId] ?? undefined) : undefined;
+};
+
 const KEEP_DAYS = Math.max(config.avoidRepeatsDays, config.archive?.archiveDays ?? 0);
 const PAGE_SIZE = 100; // archive catalog page size (Nuvio loads more with "skip")
 
@@ -453,14 +461,6 @@ async function loadGuideImages() {
   const withLogo = keys.filter((key) => cache.images?.[key]?.logo).length;
   console.log(`- Guide images: ${keys.length} movies, ${withLogo} with a title logo${failed ? `, ${failed} failed` : ''}`);
 }
-
-// Films darker than this are brightened by the app (CableBrightness.DARK_BELOW
-// there); only used for the build log here. Normal video averages about 80-120.
-const DARK_FILM_BELOW = 55;
-const brightnessOf = (id) => {
-  const videoId = isYoutubeId(id) ? cache.movies[id]?.youtube?.videoId : undefined;
-  return videoId ? (cache.brightness?.[videoId] ?? undefined) : undefined;
-};
 
 // How bright the guide's YouTube films are (see videoBrightness): the app
 // brightens the dark ones. Each film is measured once.
