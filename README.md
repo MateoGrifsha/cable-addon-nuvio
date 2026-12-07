@@ -33,6 +33,8 @@ animation from before 2010: Shrek, Ice Age, Toy Story, The Lion King...) and **F
   films taken down come off it. Details come from TMDB when the film is there, else from the
   video. These films aren't checked for subtitles: they're in Albanian. This addon serves their
   stream itself (the YouTube video), and the Nuvio Cable app plays it on the box.
+  Many old films are uploaded far too dark: each build measures every film's brightness from
+  YouTube's own frames (with ffmpeg), and the app brightens the dark ones while they play.
 
 It runs for free on GitHub: a scheduled GitHub Action builds the lineups daily and publishes
 them to GitHub Pages as static files, so there's no server to keep running.

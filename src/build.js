@@ -16,7 +16,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node
 import config from '../config.js';
 import {
   cachedCandidates, cinemetaCandidates, fitsRules, getImages, getMovie, hasSubtitles, isYoutubeId, tmdbCandidates,
-  traktCandidates, YOUTUBE_PREFIX, youtubeCandidates,
+  traktCandidates, videoBrightness, YOUTUBE_PREFIX, youtubeCandidates,
 } from './sources.js';
 import { addDays, dateIn, daysBetween, loadDotEnv, midnightIn, seededRandom, shuffle, todayIn } from './util.js';
 
@@ -409,6 +409,7 @@ const archive = buildArchive();
 if (archive) catalogs.push(archive);
 
 await loadGuideImages();
+await measureYoutubeFilms();
 writeGuide();
 const youtubeFilms = writeYoutubeFiles();
 
@@ -453,6 +454,29 @@ async function loadGuideImages() {
   console.log(`- Guide images: ${keys.length} movies, ${withLogo} with a title logo${failed ? `, ${failed} failed` : ''}`);
 }
 
+// Films darker than this are brightened by the app (CableBrightness.DARK_BELOW
+// there); only used for the build log here. Normal video averages about 80-120.
+const DARK_FILM_BELOW = 55;
+const brightnessOf = (id) => {
+  const videoId = isYoutubeId(id) ? cache.movies[id]?.youtube?.videoId : undefined;
+  return videoId ? (cache.brightness?.[videoId] ?? undefined) : undefined;
+};
+
+// How bright the guide's YouTube films are (see videoBrightness): the app
+// brightens the dark ones. Each film is measured once.
+async function measureYoutubeFilms() {
+  const ids = [...new Set(lineups.flatMap(({ schedule }) => schedule.filter((p) => p.end > guideFrom).map((p) => p.id)))]
+    .filter((id) => isYoutubeId(id) && cache.movies[id]?.youtube?.videoId);
+  if (!ids.length) return;
+  const values = [];
+  for (const id of ids) {
+    const value = await videoBrightness(cache.movies[id].youtube.videoId, { cache });
+    if (value != null) values.push(value);
+  }
+  const dark = values.filter((v) => v < DARK_FILM_BELOW).length;
+  console.log(`- YouTube brightness: ${values.length} of ${ids.length} films measured, ${dark} dark`);
+}
+
 // The TV guide the Nuvio Cable app reads: every channel's schedule from
 // `guideDays` ago to the end of tomorrow, with the movie details it shows.
 function writeGuide() {
@@ -473,6 +497,9 @@ function writeGuide() {
       // Optional: title logo (PNG, w500) and up to 5 more backdrops (w1280).
       logo: images?.logo || undefined,
       backdrops: images?.backdrops?.length ? images.backdrops : undefined,
+      // Optional, YouTube films only: the average luma (0-255) of YouTube's frames
+      // from the video. The app brightens films darker than DARK_FILM_BELOW.
+      brightness: brightnessOf(p.id),
       start: p.start,
       end: p.end,
     };

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { fetchJson } from './util.js';
 
 const DAY = 86_400_000;
@@ -346,6 +347,54 @@ export async function traktCandidates({ imdb = false } = {}) {
 // addon serves their details and the YouTube stream itself (see build.js).
 export const YOUTUBE_PREFIX = 'cabletv-yt-';
 export const isYoutubeId = (id) => String(id).startsWith(YOUTUBE_PREFIX);
+
+// How bright a YouTube video is: the average luma (0-255) of the three frames
+// YouTube picks from it (a quarter, half and three quarters in). Many old films
+// are uploaded far too dark, and the Nuvio Cable app brightens those. Measured
+// with ffmpeg (on GitHub's runners), once per video. Null when it can't tell.
+let ffmpegMissing = false;
+export async function videoBrightness(videoId, { cache }) {
+  cache.brightness ??= {};
+  if (videoId in cache.brightness) return cache.brightness[videoId];
+  if (ffmpegMissing) return null;
+  const values = [];
+  for (const frame of ['hq1', 'hq2', 'hq3']) {
+    try {
+      const res = await fetch(`https://i.ytimg.com/vi/${videoId}/${frame}.jpg`, { signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) continue;
+      const luma = await averageLuma(Buffer.from(await res.arrayBuffer()));
+      if (luma != null) values.push(luma);
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        ffmpegMissing = true;
+        console.warn('  ffmpeg not found: YouTube films are not measured for brightness');
+        return null;
+      }
+    }
+  }
+  if (!values.length) return null; // try again next build
+  cache.brightness[videoId] = Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+  return cache.brightness[videoId];
+}
+
+// Average luma (0-255) of a JPEG, with ffmpeg's signalstats filter.
+function averageLuma(jpeg) {
+  return new Promise((resolve, reject) => {
+    const ffmpeg = spawn('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-i', 'pipe:0',
+      '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-',
+    ]);
+    let out = '';
+    ffmpeg.stdout.on('data', (chunk) => (out += chunk));
+    ffmpeg.on('error', reject);
+    ffmpeg.on('close', () => {
+      const match = out.match(/YAVG=([\d.]+)/);
+      resolve(match ? Number(match[1]) : null);
+    });
+    ffmpeg.stdin.on('error', () => {}); // ffmpeg may close its input early
+    ffmpeg.stdin.end(jpeg);
+  });
+}
 
 async function youtubeRequest(path, params) {
   const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
